@@ -65,6 +65,19 @@ func TestNew(t *testing.T) {
 			t.Error("VerboseOut not set correctly")
 		}
 	})
+
+	t.Run("owns its transport", func(t *testing.T) {
+		t.Parallel()
+		a := New("https://example.atlassian.net", "user@example.com", "token", nil)
+		b := New("https://example.atlassian.net", "user@example.com", "token", nil)
+
+		if a.HTTPClient.Transport == nil || a.HTTPClient.Transport == http.DefaultTransport {
+			t.Error("Transport should not be http.DefaultTransport")
+		}
+		if a.HTTPClient.Transport == b.HTTPClient.Transport {
+			t.Error("each Client should have its own Transport")
+		}
+	})
 }
 
 func TestClient_Do(t *testing.T) {
@@ -590,4 +603,28 @@ func TestOptions_timeoutOrDefault(t *testing.T) {
 			t.Errorf("timeoutOrDefault() = %v, want 90s", got)
 		}
 	})
+}
+
+func TestClient_DoWithHeaders(t *testing.T) {
+	t.Parallel()
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if got := r.Header.Get("X-Query-Context"); got != "site-ari" {
+			t.Errorf("X-Query-Context = %v, want site-ari", got)
+		}
+		if auth := r.Header.Get("Authorization"); !strings.HasPrefix(auth, "Basic ") {
+			t.Errorf("Authorization = %v, want default Basic header preserved", auth)
+		}
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte(`{}`))
+	}))
+	defer server.Close()
+
+	c := New(server.URL, "user@example.com", "token", nil)
+	_, err := c.DoWithHeaders(context.Background(), http.MethodPost, "/graphql", map[string]string{"query": "{}"}, map[string]string{
+		"X-Query-Context": "site-ari",
+		"Authorization":   "Bearer override",
+	})
+	if err != nil {
+		t.Fatalf("DoWithHeaders() error = %v", err)
+	}
 }

@@ -115,23 +115,77 @@ func TestRunEdit_TitleOnly(t *testing.T) {
 		title:   "New Title",
 	}
 
-	// Note: Without file input and with a title, the current implementation
-	// will still try to open an editor. For this test to work properly,
-	// we need to provide a file to avoid the editor path.
-	tmpDir := t.TempDir()
-	mdFile := filepath.Join(tmpDir, "content.md")
-	err := os.WriteFile(mdFile, []byte("<p>Keep this</p>"), 0600)
+	err := runEdit(context.Background(), opts)
 	testutil.RequireNoError(t, err)
 
-	useMd := false
-	opts.file = mdFile
-	opts.markdown = &useMd
-
-	err = runEdit(context.Background(), opts)
-	testutil.RequireNoError(t, err)
-
-	// Verify title was changed
 	testutil.Equal(t, "New Title", receivedBody["title"])
+	body := receivedBody["body"].(map[string]any)
+	storage := body["storage"].(map[string]any)
+	testutil.Equal(t, "<p>Keep this</p>", storage["value"])
+}
+
+func TestRunEdit_VersionMessage(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		name            string
+		message         string
+		messageExplicit bool
+		wantMessage     any
+	}{
+		{name: "default when flag absent", wantMessage: "Updated via cfl"},
+		{name: "custom message", message: "Fixed typos", messageExplicit: true, wantMessage: "Fixed typos"},
+		{name: "explicit empty omits field", message: "", messageExplicit: true, wantMessage: nil},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			var receivedBody map[string]any
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				switch {
+				case r.Method == "GET" && strings.Contains(r.URL.Path, "/pages/12345"):
+					w.WriteHeader(http.StatusOK)
+					_, _ = w.Write([]byte(`{
+						"id": "12345",
+						"title": "Old Title",
+						"version": {"number": 3},
+						"body": {"storage": {"representation": "storage", "value": "<p>Keep this</p>"}},
+						"_links": {"webui": "/pages/12345"}
+					}`))
+				case r.Method == "PUT" && strings.Contains(r.URL.Path, "/pages/12345"):
+					body, _ := io.ReadAll(r.Body)
+					_ = json.Unmarshal(body, &receivedBody)
+					w.WriteHeader(http.StatusOK)
+					_, _ = w.Write([]byte(`{
+						"id": "12345",
+						"title": "Old Title",
+						"version": {"number": 4},
+						"_links": {"webui": "/pages/12345"}
+					}`))
+				default:
+					w.WriteHeader(http.StatusNotFound)
+				}
+			}))
+			defer server.Close()
+
+			rootOpts := newEditTestRootOptions()
+			client := api.NewClient(server.URL, "test@example.com", "token")
+			rootOpts.SetAPIClient(client)
+			rootOpts.Stdin = nil
+			opts := &editOptions{
+				Options:         rootOpts,
+				pageID:          "12345",
+				title:           "Old Title",
+				message:         tt.message,
+				messageExplicit: tt.messageExplicit,
+			}
+
+			err := runEdit(context.Background(), opts)
+			testutil.RequireNoError(t, err)
+
+			version := receivedBody["version"].(map[string]any)
+			testutil.Equal(t, version["message"], tt.wantMessage)
+		})
+	}
 }
 
 func TestRunEdit_PageNotFound(t *testing.T) {
@@ -298,13 +352,13 @@ func TestRunEdit_HTMLFile(t *testing.T) {
 		switch r.Method {
 		case "GET":
 			w.WriteHeader(http.StatusOK)
-			_, _ = w.Write([]byte(`{
+			_, _ = w.Write([]byte(storedPageJSON(receivedBody, `{
 				"id": "12345",
 				"title": "Test",
 				"version": {"number": 1},
 				"body": {"storage": {"value": "<p>Old</p>"}},
 				"_links": {"webui": "/pages/12345"}
-			}`))
+			}`)))
 		case "PUT":
 			body, _ := io.ReadAll(r.Body)
 			_ = json.Unmarshal(body, &receivedBody)
@@ -326,11 +380,10 @@ func TestRunEdit_HTMLFile(t *testing.T) {
 	rootOpts.SetAPIClient(client)
 	rootOpts.Stdin = nil
 	opts := &editOptions{
-		Options: rootOpts,
-		pageID:  "12345",
-		file:    htmlFile,
-		legacy:  true, // Use legacy mode for HTML files
-
+		Options:    rootOpts,
+		pageID:     "12345",
+		file:       htmlFile,
+		bodyFormat: bodyFormatXHTML,
 	}
 
 	err = runEdit(context.Background(), opts)
@@ -355,13 +408,13 @@ func TestRunEdit_NoMarkdownFlag(t *testing.T) {
 		switch r.Method {
 		case "GET":
 			w.WriteHeader(http.StatusOK)
-			_, _ = w.Write([]byte(`{
+			_, _ = w.Write([]byte(storedPageJSON(receivedBody, `{
 				"id": "12345",
 				"title": "Test",
 				"version": {"number": 1},
 				"body": {"storage": {"value": "<p>Old</p>"}},
 				"_links": {"webui": "/pages/12345"}
-			}`))
+			}`)))
 		case "PUT":
 			body, _ := io.ReadAll(r.Body)
 			_ = json.Unmarshal(body, &receivedBody)
@@ -381,14 +434,12 @@ func TestRunEdit_NoMarkdownFlag(t *testing.T) {
 	rootOpts := newEditTestRootOptions()
 	client := api.NewClient(server.URL, "test@example.com", "token")
 	rootOpts.SetAPIClient(client)
-	useMd := false
 	rootOpts.Stdin = nil
 	opts := &editOptions{
-		Options:  rootOpts,
-		pageID:   "12345",
-		file:     mdFile,
-		markdown: &useMd,
-		legacy:   true, // Use legacy mode for storage format
+		Options:    rootOpts,
+		pageID:     "12345",
+		file:       mdFile,
+		bodyFormat: bodyFormatXHTML,
 	}
 
 	err = runEdit(context.Background(), opts)
@@ -1278,13 +1329,13 @@ func TestRunEdit_StorageFlag_Stdin(t *testing.T) {
 		switch r.Method {
 		case "GET":
 			w.WriteHeader(http.StatusOK)
-			_, _ = w.Write([]byte(`{
+			_, _ = w.Write([]byte(storedPageJSON(receivedBody, `{
 				"id": "12345",
 				"title": "Test",
 				"version": {"number": 1},
 				"body": {"storage": {"value": "<p>Old</p>"}},
 				"_links": {"webui": "/pages/12345"}
-			}`))
+			}`)))
 		case "PUT":
 			body, _ := io.ReadAll(r.Body)
 			_ = json.Unmarshal(body, &receivedBody)
@@ -1305,12 +1356,10 @@ func TestRunEdit_StorageFlag_Stdin(t *testing.T) {
 	client := api.NewClient(server.URL, "test@example.com", "token")
 	rootOpts.SetAPIClient(client)
 	rootOpts.Stdin = strings.NewReader(`<ac:structured-macro ac:name="toc"/><p>Content with <ac:link><ri:user ri:account-id="abc123"/></ac:link></p>`)
-	useMd := false
 	opts := &editOptions{
-		Options:  rootOpts,
-		pageID:   "12345",
-		storage:  true,
-		markdown: &useMd,
+		Options:    rootOpts,
+		pageID:     "12345",
+		bodyFormat: bodyFormatXHTML,
 	}
 
 	err := runEdit(context.Background(), opts)
@@ -1341,13 +1390,13 @@ func TestRunEdit_StorageFlag_File(t *testing.T) {
 		switch r.Method {
 		case "GET":
 			w.WriteHeader(http.StatusOK)
-			_, _ = w.Write([]byte(`{
+			_, _ = w.Write([]byte(storedPageJSON(receivedBody, `{
 				"id": "12345",
 				"title": "Test",
 				"version": {"number": 1},
 				"body": {"storage": {"value": "<p>Old</p>"}},
 				"_links": {"webui": "/pages/12345"}
-			}`))
+			}`)))
 		case "PUT":
 			body, _ := io.ReadAll(r.Body)
 			_ = json.Unmarshal(body, &receivedBody)
@@ -1368,13 +1417,11 @@ func TestRunEdit_StorageFlag_File(t *testing.T) {
 	client := api.NewClient(server.URL, "test@example.com", "token")
 	rootOpts.SetAPIClient(client)
 	rootOpts.Stdin = nil
-	useMd := false
 	opts := &editOptions{
-		Options:  rootOpts,
-		pageID:   "12345",
-		file:     htmlFile,
-		storage:  true,
-		markdown: &useMd,
+		Options:    rootOpts,
+		pageID:     "12345",
+		file:       htmlFile,
+		bodyFormat: bodyFormatXHTML,
 	}
 
 	err = runEdit(context.Background(), opts)
@@ -1583,13 +1630,13 @@ func mockEditBodyServer(t *testing.T, received *map[string]any) *httptest.Server
 		switch r.Method {
 		case "GET":
 			w.WriteHeader(http.StatusOK)
-			_, _ = w.Write([]byte(`{
+			_, _ = w.Write([]byte(storedPageJSON(*received, `{
 				"id": "12345",
 				"title": "Test",
 				"version": {"number": 1},
 				"body": {"storage": {"value": "<p>Old</p>"}},
 				"_links": {"webui": "/pages/12345"}
-			}`))
+			}`)))
 		case "PUT":
 			body, _ := io.ReadAll(r.Body)
 			_ = json.Unmarshal(body, received)
@@ -1635,7 +1682,7 @@ func TestRunEdit_FileDash_Stdin_ADF(t *testing.T) {
 	testutil.Contains(t, content, `"type":"strong"`)
 }
 
-// "--file - --storage" pipes raw storage XHTML through unchanged.
+// "--file - --body-format xhtml" pipes storage XHTML through unchanged.
 func TestRunEdit_FileDash_Stdin_Storage(t *testing.T) {
 	t.Parallel()
 	var receivedBody map[string]any
@@ -1646,13 +1693,11 @@ func TestRunEdit_FileDash_Stdin_Storage(t *testing.T) {
 	client := api.NewClient(server.URL, "test@example.com", "token")
 	rootOpts.SetAPIClient(client)
 	rootOpts.Stdin = strings.NewReader(`<p>Updated storage</p>`)
-	useMd := false
 	opts := &editOptions{
-		Options:  rootOpts,
-		pageID:   "12345",
-		file:     "-",
-		storage:  true,
-		markdown: &useMd,
+		Options:    rootOpts,
+		pageID:     "12345",
+		file:       "-",
+		bodyFormat: bodyFormatXHTML,
 	}
 
 	err := runEdit(context.Background(), opts)
@@ -1664,7 +1709,7 @@ func TestRunEdit_FileDash_Stdin_Storage(t *testing.T) {
 	testutil.Nil(t, bodyMap["atlas_doc_format"])
 }
 
-// "--file - --no-markdown" passes raw ADF JSON through to atlas_doc_format
+// "--file - --body-format adf" passes ADF JSON through to atlas_doc_format
 // unconverted (the shape INT-425's edit_page(format="adf") relies on).
 func TestRunEdit_FileDash_Stdin_NoMarkdown_ADF(t *testing.T) {
 	t.Parallel()
@@ -1677,12 +1722,11 @@ func TestRunEdit_FileDash_Stdin_NoMarkdown_ADF(t *testing.T) {
 	client := api.NewClient(server.URL, "test@example.com", "token")
 	rootOpts.SetAPIClient(client)
 	rootOpts.Stdin = strings.NewReader(adf)
-	useMd := false
 	opts := &editOptions{
-		Options:  rootOpts,
-		pageID:   "12345",
-		file:     "-",
-		markdown: &useMd,
+		Options:    rootOpts,
+		pageID:     "12345",
+		file:       "-",
+		bodyFormat: bodyFormatADF,
 	}
 
 	err := runEdit(context.Background(), opts)
@@ -1744,4 +1788,117 @@ func TestRunEdit_FileDash_Stdin_Legacy(t *testing.T) {
 	testutil.Contains(t, content, "<h1")
 	testutil.Contains(t, content, "<strong>bold</strong>")
 	testutil.Nil(t, bodyMap["atlas_doc_format"])
+}
+
+func TestRunEdit_EditorBodyFormats(t *testing.T) {
+	script := filepath.Join(t.TempDir(), "editor")
+	err := os.WriteFile(script, []byte("#!/bin/sh\ncp \"$1\" \"$CFL_EDITOR_CAPTURE\"\nprintf '%s' \"$1\" > \"$CFL_EDITOR_PATH\"\n"), 0700) //nolint:gosec // executable test helper
+	testutil.RequireNoError(t, err)
+	t.Setenv("EDITOR", script)
+
+	const (
+		storageSource = "\n<p>Storage source</p>\n"
+		xhtmlFromADF  = "\n<p>ADF as XHTML</p>\n"
+		adfFromStore  = " \n" + `{"type":"doc","version":1,"content":[{"type":"paragraph","content":[{"type":"text","text":"Storage as ADF"}]}]}` + "\n"
+		adfSource     = " \n" + `{"type":"doc","version":1,"content":[{"type":"paragraph","content":[{"type":"text","text":"ADF source"}]}]}` + "\n"
+	)
+
+	tests := []struct {
+		name, source, format, suffix, prefill string
+	}{
+		{"storage markdown", "storage", bodyFormatMarkdown, ".md", "Storage source"},
+		{"storage adf", "storage", bodyFormatADF, ".json", adfFromStore},
+		{"storage xhtml", "storage", bodyFormatXHTML, ".xhtml", storageSource},
+		{"adf markdown", "adf", bodyFormatMarkdown, ".md", "ADF source"},
+		{"adf adf", "adf", bodyFormatADF, ".json", adfSource},
+		{"adf xhtml", "adf", bodyFormatXHTML, ".xhtml", xhtmlFromADF},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			capture := filepath.Join(dir, "capture")
+			pathCapture := filepath.Join(dir, "path")
+			t.Setenv("CFL_EDITOR_CAPTURE", capture)
+			t.Setenv("CFL_EDITOR_PATH", pathCapture)
+			var update api.UpdatePageRequest
+
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				switch r.Method {
+				case http.MethodGet:
+					format := r.URL.Query().Get("body-format")
+					body := &api.Body{}
+					switch format {
+					case "storage":
+						value := storageSource
+						if tc.source == "adf" {
+							value = xhtmlFromADF
+							if tc.format == bodyFormatMarkdown {
+								value = ""
+							}
+						}
+						body.Storage = &api.BodyRepresentation{Representation: "storage", Value: value}
+					case "atlas_doc_format":
+						value := adfFromStore
+						if tc.source == "adf" {
+							value = adfSource
+						}
+						body.AtlasDocFormat = &api.BodyRepresentation{Representation: "atlas_doc_format", Value: value}
+					default:
+						t.Fatalf("unexpected body-format %q", format)
+					}
+					_ = json.NewEncoder(w).Encode(api.Page{ID: "12345", Title: "Page", Version: &api.Version{Number: 1}, Body: body})
+				case http.MethodPut:
+					testutil.RequireNoError(t, json.NewDecoder(r.Body).Decode(&update))
+					_ = json.NewEncoder(w).Encode(api.Page{ID: "12345", Title: "Page", Version: &api.Version{Number: 2}})
+				}
+			}))
+			defer server.Close()
+
+			rootOpts := newEditTestRootOptions()
+			rootOpts.Stdin = nil
+			rootOpts.SetAPIClient(api.NewClient(server.URL, "test@example.com", "token"))
+			err := runEdit(context.Background(), &editOptions{
+				Options: rootOpts, pageID: "12345", editor: true, bodyFormat: tc.format,
+			})
+			testutil.RequireNoError(t, err)
+
+			prefill, err := os.ReadFile(capture) //nolint:gosec // path is inside t.TempDir
+			testutil.RequireNoError(t, err)
+			if tc.format == bodyFormatMarkdown {
+				testutil.Equal(t, tc.prefill, strings.TrimSpace(string(prefill)))
+			} else {
+				testutil.Equal(t, tc.prefill, string(prefill))
+			}
+			editorPath, err := os.ReadFile(pathCapture) //nolint:gosec // path is inside t.TempDir
+			testutil.RequireNoError(t, err)
+			testutil.Equal(t, tc.suffix, filepath.Ext(string(editorPath)))
+			switch tc.format {
+			case bodyFormatMarkdown:
+				testutil.NotNil(t, update.Body.AtlasDocFormat)
+				testutil.Contains(t, update.Body.AtlasDocFormat.Value, tc.prefill)
+			case bodyFormatADF:
+				testutil.Equal(t, tc.prefill, update.Body.AtlasDocFormat.Value)
+			case bodyFormatXHTML:
+				testutil.Equal(t, tc.prefill, update.Body.Storage.Value)
+			}
+		})
+	}
+}
+
+// storedPageJSON reports the page the way Confluence would after a write:
+// a GET reflects what was stored, not the body the page had beforehand. The
+// post-write verification in runEdit compares against this, so a fake that
+// kept returning its original body would report drift on every exact-format
+// write.
+func storedPageJSON(received map[string]any, before string) string {
+	body, ok := received["body"].(map[string]any)
+	if !ok {
+		return before
+	}
+	raw, err := json.Marshal(body)
+	if err != nil {
+		return before
+	}
+	return `{"id":"12345","title":"Test","version":{"number":2},"body":` + string(raw) + `,"_links":{"webui":"/pages/12345"}}`
 }

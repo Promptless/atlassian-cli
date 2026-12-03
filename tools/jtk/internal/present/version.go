@@ -25,22 +25,19 @@ var VersionDetailSpec = projection.Registry{
 	{Header: "AFFECTED_ISSUES"},
 	{Header: "CUSTOM_FIELD_ISSUES"},
 	{Header: "DESCRIPTION"},
-	{Header: "URL", Extended: true},
+	{Header: "URL", Optional: true},
 }
 
 // PresentDetail shows release metadata and issue counts, including explicit zeros.
-func (VersionPresenter) PresentDetail(version *api.Version, counts *api.VersionIssueCounts, extended, fulltext bool) *present.OutputModel {
+func (VersionPresenter) PresentDetail(version *api.Version, counts *api.VersionIssueCounts, fulltext bool) *present.OutputModel {
 	sections := []present.Section{
 		msg(fmt.Sprintf("%s  %s", version.ID, version.Name)),
 		msg(fmt.Sprintf("Project ID: %d   Released: %s   Archived: %s", version.ProjectID, BoolString(version.Released), BoolString(version.Archived))),
 		msg(fmt.Sprintf("Start date: %s   Release date: %s", OrDash(version.StartDate), OrDash(version.ReleaseDate))),
 		msg(fmt.Sprintf("Fix version issues: %d   Affected version issues: %d   Custom field issues: %d", counts.IssuesFixedCount, counts.IssuesAffectedCount, counts.IssueCountWithCustomFieldsShowingVersion)),
 	}
-	if extended {
-		sections = append(sections, msg("URL: "+OrDash(version.Self)))
-	}
 	if version.Description != "" {
-		sections = append(sections, msg(""), msg("Description:"), msg(versionDescription(version.Description, extended || fulltext)))
+		sections = append(sections, msg(""), msg("Description:"), msg(versionDescription(version.Description, fulltext)))
 	}
 	return &present.OutputModel{Sections: sections}
 }

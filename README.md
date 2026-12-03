@@ -120,6 +120,10 @@ make build
 # Binaries are in bin/
 ```
 
+### Arch Linux / Omarchy
+
+Add the signed [Open CLI Collective pacman repository](https://github.com/open-cli-collective/linux-packages#arch-linux-pacman) once. Native Arch packages are published with new releases and updated by `sudo pacman -Syu`. Install with `sudo pacman -Syu cfl jtk`; executable names remain unchanged.
+
 ## Migrating from the Old Repos
 
 If you previously installed from `jira-ticket-cli` or `confluence-cli`:
@@ -235,15 +239,48 @@ jtk issues list --project PROJ
 cfl page list --space DEV
 ```
 
+### Headless and Keyring-Free Environments
+
+The API token lives in the OS keyring (macOS Keychain, Windows Credential
+Manager, Linux Secret Service). On a headless host, in CI, or under an
+automation agent there may be no keyring — or one that is locked and
+cannot be unlocked interactively (the unlock prompt never reaches you).
+Both tools support keyring-free operation without putting the token in a
+plaintext config file:
+
+- **Supply the token via an environment variable.** `ATLASSIAN_API_TOKEN`
+  (or the tool-specific `JIRA_API_TOKEN` / `CFL_API_TOKEN`) is resolved
+  *before* the keyring is ever opened, so the keyring is never touched. This
+  is the canonical answer for `op run`-style setups and agent automation.
+
+  ```bash
+  export ATLASSIAN_API_TOKEN="your-api-token"
+  jtk issues list --project PROJ   # never touches the OS keyring
+  ```
+
+- **Use the encrypted-file backend.** `--backend file` (or
+  `ATLASSIAN_CLI_KEYRING_BACKEND=file`, or `keyring.backend: file` in the
+  config file) stores the token in an encrypted file instead of the OS
+  keyring. Supply its passphrase non-interactively with
+  `ATLASSIAN_CLI_KEYRING_PASSPHRASE` for unattended runs.
+
+- **Use the `pass` backend.** `--backend pass` (or
+  `ATLASSIAN_CLI_KEYRING_BACKEND=pass`) integrates with an existing
+  [`pass`](https://www.passwordstore.org/) password-store — the canonical
+  headless-Linux option when you already run one.
+
+If a command fails because the keyring is unavailable or locked, the error
+names these same options. Run `jtk config show` / `cfl config show` to see
+which backend is active on the current machine.
+
 ### Output Representations
 
-Both tools support three output representations:
+Both tools support two output artifact modes:
 
 | Flag | Representation | Description |
 |------|----------------|-------------|
 | (default) | `agent` | Action-oriented output with essential fields. Optimized for LLM/agent consumption. |
 | `--full` | `full` | Inspection-oriented output with additional fields (dates, authors, versions). |
-| `--raw` | `raw` | Source-faithful content (e.g., XHTML instead of markdown). Command-specific. |
 
 **Examples:**
 
@@ -256,8 +293,8 @@ cfl page view 123456
 jtk issues get PROJ-123 --full
 cfl page view 123456 --full
 
-# Raw content (cfl only, where content transformation occurs)
-cfl page view 123456 --raw
+# Exact Confluence body representation
+cfl page view 123456 --body-format xhtml
 ```
 
 See [docs/ARTIFACT_CONTRACT.md](docs/ARTIFACT_CONTRACT.md) for the full output contract specification.
@@ -323,6 +360,10 @@ jtk remotelinks list PROJ-123
 jtk remotelinks add PROJ-123 --url "https://github.com/owner/repo/issues/456" --title "GitHub #456"
 jtk remotelinks delete PROJ-123 12345
 
+# Development panel pull requests
+jtk development get PROJ-123
+jtk development get PROJ-123 --id
+
 # Dashboards
 jtk dashboards list
 jtk dashboards create --name "Sprint Board"
@@ -364,11 +405,15 @@ cfl page create --space DEV --title "New Page" --file content.md
 cfl page edit 123456
 
 # Search content
-cfl search "my search query"
+cfl search "my search query"                  # Global search
+cfl search "my search query" --space DEV      # Explicit space scope
 cfl search --cql "space = DEV AND type = page"
 
 # Copy a page
 cfl page copy 123456 --title "Copy of Page"
+
+# Export a page to PDF
+cfl page export 123456 -O handoff.pdf
 
 # Spaces
 cfl space list

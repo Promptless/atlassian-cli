@@ -15,7 +15,7 @@ A command-line interface for managing Jira Cloud tickets.
 - Manage dashboards and gadgets
 - Create and manage issue links
 - Search and look up users
-- Text-first output with `--id`, `--extended`, and `--fulltext` modifiers
+- Text-first output with `--id`, `--fulltext`, and explicit `--fields` projections
 - Shell completion for bash, zsh, fish, and PowerShell
 
 ## Installation
@@ -152,15 +152,14 @@ These flags are available on all commands:
 
 | Flag | Short | Default | Description |
 |------|-------|---------|-------------|
-| `--extended` | | `false` | Include admin/schema/audit fields in output |
 | `--fulltext` | | `false` | Disable truncation of descriptions, comments, and history values |
-| `--id` | | `false` | Emit only the primary identifier (takes precedence over `--extended` and `--fulltext`) |
+| `--id` | | `false` | Emit only the primary identifier (takes precedence over `--fulltext`) |
 | `--no-color` | | `false` | Disable colored output |
 | `--verbose` | `-v` | `false` | Log each request's method/URL, JSON body, status, and any 4xx/5xx response body (each capped at 4 KB). Useful for diagnosing opaque Jira errors like `INVALID_INPUT`. |
 | `--help` | `-h` | | Show help for command |
 | `--version` | | | Show version (root command only) |
 
-> `automation export` is the only command that emits JSON — it writes directly to stdout.
+> `automation export` is the only resource command that emits JSON — it writes directly to stdout. The control-plane `set-credential --json` envelope is the sole other exception.
 
 ---
 
@@ -190,7 +189,7 @@ jtk init --auth-method bearer --url https://mycompany.atlassian.net \
 
 > **Bearer Auth:** For [Atlassian service accounts](https://support.atlassian.com/user-management/docs/manage-api-tokens-for-service-accounts/) with scoped API tokens. Email is not required. Requests route through the `api.atlassian.com` gateway.
 >
-> **Scope limitations:** Scoped tokens don't have scopes for Agile (boards/sprints), Automation, or Dashboards. These commands are unavailable with bearer auth — this is an Atlassian platform limitation.
+> **Scope limitations:** Scoped tokens don't have scopes for Agile (boards/sprints), Automation, Dashboards, or the private Development API. These commands are unavailable with bearer auth — this is an Atlassian platform limitation.
 
 ---
 
@@ -200,11 +199,10 @@ Show information about the currently authenticated user.
 
 ```bash
 jtk me
-jtk me --id        # print just the account ID (for scripting)
-jtk me --extended  # include timezone, locale, and group/application-role counts
+jtk me --id  # print just the account ID (for scripting)
 ```
 
-Uses global flags `--id` and `--extended` — no command-specific flags.
+Uses the global `--id` flag and has no command-specific flags.
 
 ---
 
@@ -280,8 +278,8 @@ jtk issues list --project MYPROJECT
 jtk issues list --project MYPROJECT --sprint current
 jtk issues list --project MYPROJECT --id
 
-# Auto-pagination: fetch up to 200 results across multiple pages
-jtk issues list --project MYPROJECT --max 200
+# Request one page of up to 100 results
+jtk issues list --project MYPROJECT --max 100
 
 # Explicit column projection
 jtk issues list --project MYPROJECT --fields summary,status,customfield_10005
@@ -291,9 +289,11 @@ jtk issues list --project MYPROJECT --fields summary,status,customfield_10005
 |------|-------|---------|-------------|
 | `--project` | `-p` | | Project key or name |
 | `--sprint` | `-s` | | Filter by sprint: sprint name, numeric ID, or `current` |
-| `--max` | `-m` | `50` | Maximum number of results to return |
+| `--max` | `-m` | `50` | Page size (must be 1-100 inclusive) |
 | `--fields` | | | Comma-separated display columns (headers, Jira field IDs, or human names) |
 | `--next-page-token` | | | Token for next page of results |
+
+Sprint names must resolve uniquely from the cache; ambiguous names report candidate IDs, and unresolved names require a cache refresh or numeric sprint ID.
 
 ---
 
@@ -329,7 +329,7 @@ List Jira changelog history for an issue as compact changed-field rows. Rows are
 ```bash
 jtk issues history PROJ-123
 jtk issues history PROJ-123 --id
-jtk issues history PROJ-123 --extended
+jtk issues history PROJ-123 --fields ACCOUNT_ID,FIELD_ID,TYPE,FROM_ID,TO_ID
 jtk issues history PROJ-123 --fields CREATED,FIELD,TO
 jtk issues history PROJ-123 --max 1
 jtk issues history PROJ-123 --next-page-token 50
@@ -337,10 +337,9 @@ jtk issues history PROJ-123 --next-page-token 50
 
 | Flag | Short | Default | Description |
 |------|-------|---------|-------------|
-| `--max` | `-m` | `50` | Maximum number of changelog groups to return |
+| `--max` | `-m` | `50` | Page size (must be positive) |
 | `--next-page-token` | | | Token for next page of results |
 | `--fields` | | | Comma-separated display columns |
-| `--extended` | | `false` | Include raw/audit history fields (global) |
 | `--fulltext` | | `false` | Show full history values without truncation (global) |
 | `--id` | | `false` | Emit changelog group IDs only (global) |
 
@@ -369,7 +368,7 @@ jtk issues create -p MYPROJECT -t Task -s "Their task" --assignee "Aaron Wong"
 | `--project` | `-p` | | Project key or name (**required**) |
 | `--type` | `-t` | `Task` | Issue type: `Task`, `Bug`, `Story`, etc. |
 | `--summary` | `-s` | | Issue summary (**required**) |
-| `--description` | `-d` | | Issue description (supports `\n`, `\t`, `\\` escape sequences) |
+| `--description` | `-d` | | Issue description (supports `\n`, `\t`, `\\` escape sequences; input recognized as a raw ADF document — `{"type":"doc","version":1,...}` — is sent as structured ADF and skips escape interpretation) |
 | `--parent` | | | Parent issue key (epic or parent issue) |
 | `--assignee` | `-a` | | Assignee (account ID, email, display name, or `"me"`) |
 | `--field` | `-f` | | Additional field in `key=value` format (can be repeated) |
@@ -399,7 +398,7 @@ jtk issues update PROJ-123 --field customfield_10050=Option1 --field customfield
 | Flag | Short | Default | Description |
 |------|-------|---------|-------------|
 | `--summary` | `-s` | | New summary |
-| `--description` | `-d` | | New description (supports `\n`, `\t`, `\\` escape sequences) |
+| `--description` | `-d` | | New description (supports `\n`, `\t`, `\\` escape sequences; input recognized as a raw ADF document — `{"type":"doc","version":1,...}` — is sent as structured ADF and skips escape interpretation). Text input keeps the images and attachments already embedded in the description, appended after the new text; a raw ADF document replaces the description exactly as given |
 | `--parent` | | | Parent issue key (epic or parent issue) |
 | `--assignee` | `-a` | | Assignee (account ID, email, display name, `"me"`, or `"none"` to unassign) |
 | `--type` | `-t` | | New issue type (uses Jira Cloud bulk move API) |
@@ -419,8 +418,8 @@ Search issues using JQL.
 jtk issues search --jql "project = MYPROJECT AND status = 'In Progress'"
 jtk issues search --jql "assignee = currentUser()" --id
 
-# Auto-pagination: fetch up to 200 results across multiple pages
-jtk issues search --jql "project = MYPROJECT" --max 200
+# Request one page of up to 100 results
+jtk issues search --jql "project = MYPROJECT" --max 100
 
 # Explicit column projection
 jtk issues search --jql "project = MYPROJECT" --fields summary,status
@@ -429,7 +428,7 @@ jtk issues search --jql "project = MYPROJECT" --fields summary,status
 | Flag | Short | Default | Description |
 |------|-------|---------|-------------|
 | `--jql` | | | JQL query string (**required**) |
-| `--max` | `-m` | `50` | Maximum number of results to return |
+| `--max` | `-m` | `50` | Page size (must be 1-100 inclusive) |
 | `--fields` | | | Comma-separated display columns (headers, Jira field IDs, or human names) |
 | `--next-page-token` | | | Token for next page of results |
 
@@ -699,6 +698,24 @@ jtk links types --id
 
 ---
 
+### `jtk development get <issue-key>`
+
+Show the summary and deduplicated pull requests from an issue's Jira Development panel. Pull requests are read in full from Jira's Graph Store issue-to-pull-request relationship (`/gateway/api/graphql`); counts come from the private `/rest/dev-status/1.0` API. Both are unsupported by Atlassian and may change without notice. If the Graph Store lookup fails, jtk falls back to dev-status, which returns at most 100 pull requests per provider; the count then shows as `100+` and a warning goes to stderr.
+
+> Requires classic Basic authentication; Jira's private Development API is unavailable with bearer/scoped-token authentication.
+
+```bash
+jtk development get PROJ-123
+jtk development get PROJ-123 --id
+```
+
+Normal output prints one pull request and one URL per row. `--id` prints canonical pull request URLs only, one per line. This is separate from `jtk remotelinks`, which manages external web links attached to an issue.
+
+**Arguments:**
+- `<issue-key>` - The issue key (**required**)
+
+---
+
 ### `jtk transitions list <issue-key>`
 
 List available transitions for an issue.
@@ -707,7 +724,7 @@ List available transitions for an issue.
 
 ```bash
 jtk transitions list PROJ-123
-jtk transitions list PROJ-123 --extended
+jtk transitions list PROJ-123 --fields
 jtk transitions list PROJ-123 --id
 ```
 
@@ -756,9 +773,11 @@ jtk comments list PROJ-123 --fields ID,AUTHOR
 
 | Flag | Short | Default | Description |
 |------|-------|---------|-------------|
-| `--max` | `-m` | `50` | Maximum number of comments |
+| `--max` | `-m` | `50` | Page size (must be positive) |
 | `--fulltext` | | `false` | Show full comment bodies without truncation (global) |
 | `--fields` | | | Comma-separated display fields |
+
+`--fulltext` preserves the table columns and row shape; it only disables body truncation.
 
 **Arguments:**
 - `<issue-key>` - The issue key (**required**)
@@ -778,10 +797,32 @@ jtk comments add PROJ-123 --body "Line one\nLine two\n\tIndented line"
 
 | Flag | Short | Default | Description |
 |------|-------|---------|-------------|
-| `--body` | `-b` | | Comment text (supports `\n`, `\t`, `\\` escape sequences) (**required**) |
+| `--body` | `-b` | | Comment text (supports `\n`, `\t`, `\\` escape sequences; input recognized as a raw ADF document — `{"type":"doc","version":1,...}` — is sent as structured ADF and skips escape interpretation) (**required**) |
 
 **Arguments:**
 - `<issue-key>` - The issue key (**required**)
+
+---
+
+### `jtk comments update <issue-key> <comment-id>`
+
+Replace the body of an existing comment. The comment keeps its ID and position in the thread. The previous body cannot be recovered, so the command prompts for confirmation unless `--force` is passed.
+
+**Aliases:** `jtk comment update`, `jtk c update`
+
+```bash
+jtk comments update PROJ-123 10042 --body "Corrected text"
+jtk comments update PROJ-123 10042 --body "$(cat comment.adf.json)" --force
+```
+
+| Flag | Short | Default | Description |
+|------|-------|---------|-------------|
+| `--body` | `-b` | | New comment text, handled the same way as `comments add --body` (**required**) |
+| `--force` | | `false` | Skip the confirmation prompt (required with `--non-interactive`) |
+
+**Arguments:**
+- `<issue-key>` - The issue key (**required**)
+- `<comment-id>` - The comment ID (**required**)
 
 ---
 
@@ -823,18 +864,20 @@ jtk attachments list PROJ-123 --id
 
 ### `jtk attachments add <issue-key>`
 
-Upload file(s) to an issue.
+Upload file(s) to an issue. The stored MIME type is detected from each file's extension, so images and PDFs are recognized as such by Jira (thumbnails and inline previews) rather than treated as generic downloads.
 
 **Aliases:** `jtk attachment add`, `jtk att add`
 
 ```bash
 jtk attachments add PROJ-123 --file screenshot.png
 jtk attachments add PROJ-123 --file doc.pdf --file image.png
+jtk attachments add PROJ-123 --file /tmp/out.png --filename before.png
 ```
 
 | Flag | Short | Default | Description |
 |------|-------|---------|-------------|
 | `--file` | `-F` | | File to attach (**required**, can be repeated) |
+| `--filename` | | | Store the attachment under this name instead of the file's base name (single `--file` only) |
 
 **Arguments:**
 - `<issue-key>` - The issue key (**required**)
@@ -890,7 +933,7 @@ jtk sprints list --board 123 --id
 |------|-------|---------|-------------|
 | `--board` | `-b` | | Board ID or name (**required**) |
 | `--state` | `-s` | | Filter by state: `active`, `closed`, `future` |
-| `--max` | `-m` | `50` | Maximum number of results |
+| `--max` | `-m` | `50` | Page size (must be positive) |
 | `--fields` | | | Comma-separated display columns |
 | `--next-page-token` | | | Token for next page of results |
 
@@ -925,7 +968,7 @@ jtk sprints issues 456 --fields KEY,STATUS,customfield_10005
 
 | Flag | Short | Default | Description |
 |------|-------|---------|-------------|
-| `--max` | `-m` | `50` | Maximum number of results |
+| `--max` | `-m` | `50` | Page size (must be positive) |
 | `--fields` | | | Comma-separated display columns |
 | `--next-page-token` | | | Token for next page of results |
 
@@ -976,7 +1019,7 @@ jtk boards list --project MYPROJECT
 | Flag | Short | Default | Description |
 |------|-------|---------|-------------|
 | `--project` | `-p` | | Filter by project key or name |
-| `--max` | `-m` | `50` | Maximum number of results |
+| `--max` | `-m` | `50` | Page size (must be positive) |
 | `--fields` | | | Comma-separated display columns |
 | `--next-page-token` | | | Token for next page of results |
 
@@ -1015,7 +1058,7 @@ jtk projects list --max 10
 | Flag | Short | Default | Description |
 |------|-------|---------|-------------|
 | `--query` | `-q` | | Filter projects by name |
-| `--max` | `-m` | `50` | Maximum number of results |
+| `--max` | `-m` | `50` | Page size (must be positive) |
 | `--fields` | | | Comma-separated display columns |
 | `--next-page-token` | | | Token for next page of results |
 
@@ -1047,12 +1090,12 @@ counts. This command accepts a numeric version ID, including one from a Jira rel
 ```bash
 jtk versions get 10000
 jtk versions get 10000 --fields NAME,PROJECT_ID,FIXED_ISSUES
-jtk versions get 10000 --extended
+jtk versions get 10000 --fields NAME,URL
 jtk versions get 10000 --id
 ```
 
-The default output includes fixed, affected, and custom-field issue counts. `--extended`
-adds the API URL and keeps the full description; `--fulltext` also keeps the full description.
+The default output includes fixed, affected, and custom-field issue counts. `--fulltext`
+keeps the full description. `URL` is an optional field; select it with `--fields`.
 `--id` verifies the version and skips the counts request. `ver` is an alias for `versions`.
 
 The reads work with basic and OAuth bearer authentication. Both require Browse Projects
@@ -1159,7 +1202,7 @@ jtk users search "john" --max 20
 
 | Flag | Short | Default | Description |
 |------|-------|---------|-------------|
-| `--max` | `-m` | `50` | Maximum number of results |
+| `--max` | `-m` | `50` | Page size (must be positive) |
 | `--fields` | | | Comma-separated display columns |
 | `--next-page-token` | | | Token for next page of results |
 
@@ -1177,7 +1220,7 @@ Get details for a specific user by account ID.
 ```bash
 jtk users get 5b10ac8d82e05b22cc7d4ef5
 jtk users get 5b10ac8d82e05b22cc7d4ef5 --id     # global flag: emit only account ID
-jtk users get 5b10ac8d82e05b22cc7d4ef5 --extended
+jtk users get 5b10ac8d82e05b22cc7d4ef5 --fields TIMEZONE,LOCALE,GROUPS,APPLICATION_ROLES
 ```
 
 | Flag | Default | Description |
@@ -1241,12 +1284,13 @@ jtk automation export 123 > rule-backup.json
 
 | Flag | Default | Description |
 |------|---------|-------------|
-| `--compact` | `false` | Output minified JSON |
+| `--compact` | `false` | Output whitespace-normalized minified JSON |
 
 **Arguments:**
 - `<rule-id>` - The rule ID (**required**)
 
-> Note: Output is always JSON — this is the only jtk command that emits JSON directly.
+> Note: Output is always JSON — this is the only resource command that emits JSON directly (the control-plane `set-credential --json` envelope is the other exception).
+> Invalid JSON returned by the API fails with empty stdout.
 
 ---
 
@@ -1354,7 +1398,7 @@ jtk dashboards list --max 10
 | Flag | Short | Default | Description |
 |------|-------|---------|-------------|
 | `--search` | | | Search dashboards by name |
-| `--max` | `-m` | `50` | Maximum number of results |
+| `--max` | `-m` | `50` | Page size (must be positive) |
 
 > Note: Dashboard commands are not available with bearer auth (scoped tokens lack the Dashboard scope).
 
@@ -1834,7 +1878,7 @@ See [CONTRIBUTING.md](CONTRIBUTING.md) for guidelines.
 Adding a new command or flag? Read these specs first — they're the contract every command in this CLI is held to:
 
 - [internal/cmd/GUARDRAILS.md](internal/cmd/GUARDRAILS.md) — verb language, flag aliases, pagination, mutation safety, boolean conventions, positional-vs-flag rule
-- [internal/cmd/OUTPUT_SPEC.md](internal/cmd/OUTPUT_SPEC.md) — list/get/mutation output shapes, `--id` / `--extended` / `--fulltext` semantics, error conventions
+- [internal/cmd/OUTPUT_SPEC.md](internal/cmd/OUTPUT_SPEC.md) — list/get/mutation output shapes, `--id` / `--fields` / `--fulltext` semantics, error conventions
 
 ## License
 

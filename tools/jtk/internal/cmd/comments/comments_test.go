@@ -4,11 +4,15 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 
+	"github.com/open-cli-collective/atlassian-go/prompt"
 	"github.com/open-cli-collective/atlassian-go/testutil"
 
 	"github.com/open-cli-collective/jira-ticket-cli/api"
@@ -22,10 +26,9 @@ func TestNewListCmd(t *testing.T) {
 
 	testutil.Equal(t, cmd.Use, "list <issue-key>")
 
-	// Check that no-truncate flag exists
-	noTruncateFlag := cmd.Flags().Lookup("no-truncate")
-	testutil.NotNil(t, noTruncateFlag)
-	testutil.Equal(t, noTruncateFlag.DefValue, "false")
+	if cmd.Flags().Lookup("no-truncate") != nil {
+		t.Fatal("deprecated --no-truncate flag must be removed")
+	}
 
 	// Check that max flag exists
 	maxFlag := cmd.Flags().Lookup("max")
@@ -36,6 +39,20 @@ func TestNewListCmd(t *testing.T) {
 	fieldsFlag := cmd.Flags().Lookup("fields")
 	testutil.NotNil(t, fieldsFlag)
 	testutil.Equal(t, fieldsFlag.DefValue, "")
+
+	nextPageTokenFlag := cmd.Flags().Lookup("next-page-token")
+	testutil.NotNil(t, nextPageTokenFlag)
+	testutil.Equal(t, nextPageTokenFlag.DefValue, "")
+}
+
+func TestListRejectsNonPositiveMax(t *testing.T) {
+	for _, maxResults := range []string{"0", "-1"} {
+		cmd := newListCmd(&root.Options{})
+		cmd.SetArgs([]string{"TEST-1", "--max", maxResults})
+		err := cmd.Execute()
+		testutil.Error(t, err)
+		testutil.Contains(t, err.Error(), "--max must be greater than zero")
+	}
 }
 
 func newTestCommentsServer(_ *testing.T, comments []api.Comment) *httptest.Server {
@@ -91,7 +108,7 @@ func TestRunList_TruncatesCommentBody(t *testing.T) {
 	}
 	opts.SetAPIClient(client)
 
-	err = runList(context.Background(), opts, "TEST-1", 50, false, "")
+	err = runList(context.Background(), opts, "TEST-1", 50, "", false, "")
 	testutil.RequireNoError(t, err)
 
 	output := stdout.String()
@@ -140,21 +157,17 @@ func TestRunList_FullCommentBody(t *testing.T) {
 	}
 	opts.SetAPIClient(client)
 
-	err = runList(context.Background(), opts, "TEST-1", 50, true, "")
+	err = runList(context.Background(), opts, "TEST-1", 50, "", true, "")
 	testutil.RequireNoError(t, err)
 
 	output := stdout.String()
 	testutil.Contains(t, output, longText)
 	testutil.NotContains(t, output, "[truncated")
-	// Full mode uses key-value layout
-	testutil.Contains(t, output, "ID:")
-	testutil.Contains(t, output, "Author:")
-	testutil.Contains(t, output, "Body:")
+	testutil.Contains(t, output, "ID | AUTHOR | CREATED | BODY")
 }
 
 // TestNewListCmd_FullTextRoutesFromRoot verifies that --fulltext on the root
-// Options flows through the RunE wrapper to disable truncation, even when the
-// local --no-truncate flag is not set.
+// Options flows through the RunE wrapper to disable truncation.
 func TestNewListCmd_FullTextRoutesFromRoot(t *testing.T) {
 	t.Parallel()
 	longText := strings.Repeat("B", 200)
@@ -197,60 +210,7 @@ func TestNewListCmd_FullTextRoutesFromRoot(t *testing.T) {
 	opts.SetAPIClient(client)
 
 	cmd := newListCmd(opts)
-	cmd.SetArgs([]string{"TEST-1"}) // no --no-truncate locally
-	testutil.RequireNoError(t, cmd.Execute())
-
-	output := stdout.String()
-	testutil.Contains(t, output, longText)
-	testutil.NotContains(t, output, "[truncated")
-}
-
-// TestNewListCmd_NoTruncateAndFullTextBothSet guards the OR-combined path:
-// both the local --no-truncate flag and the global --fulltext must produce
-// the same result when set together (prevents accidental && regression).
-func TestNewListCmd_NoTruncateAndFullTextBothSet(t *testing.T) {
-	t.Parallel()
-	longText := strings.Repeat("B", 200)
-	comments := []api.Comment{
-		{
-			ID:     "1",
-			Author: api.User{DisplayName: "Alice"},
-			Body: &api.ADFDocument{
-				Type:    "doc",
-				Version: 1,
-				Content: []*api.ADFNode{
-					{
-						Type: "paragraph",
-						Content: []*api.ADFNode{
-							{Type: "text", Text: longText},
-						},
-					},
-				},
-			},
-			Created: "2024-01-15T10:00:00.000Z",
-		},
-	}
-
-	server := newTestCommentsServer(t, comments)
-	defer server.Close()
-
-	client, err := api.New(api.ClientConfig{
-		URL:      server.URL,
-		Email:    "test@example.com",
-		APIToken: "token",
-	})
-	testutil.RequireNoError(t, err)
-
-	var stdout bytes.Buffer
-	opts := &root.Options{
-		FullText: true,
-		Stdout:   &stdout,
-		Stderr:   &bytes.Buffer{},
-	}
-	opts.SetAPIClient(client)
-
-	cmd := newListCmd(opts)
-	cmd.SetArgs([]string{"TEST-1", "--no-truncate"})
+	cmd.SetArgs([]string{"TEST-1"})
 	testutil.RequireNoError(t, cmd.Execute())
 
 	output := stdout.String()
@@ -297,7 +257,7 @@ func TestRunList_ShortCommentNotTruncated(t *testing.T) {
 	}
 	opts.SetAPIClient(client)
 
-	err = runList(context.Background(), opts, "TEST-1", 50, false, "")
+	err = runList(context.Background(), opts, "TEST-1", 50, "", false, "")
 	testutil.RequireNoError(t, err)
 
 	output := stdout.String()
@@ -324,79 +284,13 @@ func TestRunList_NoComments(t *testing.T) {
 	}
 	opts.SetAPIClient(client)
 
-	err = runList(context.Background(), opts, "TEST-1", 50, false, "")
+	err = runList(context.Background(), opts, "TEST-1", 50, "", false, "")
 	testutil.RequireNoError(t, err)
 
 	combined := stdout.String() + stderr.String()
 	testutil.Contains(t, combined, "No comments")
 }
 
-func TestRunList_Extended_VisibilityColumn(t *testing.T) {
-	t.Parallel()
-	comments := []api.Comment{
-		plainComment("1", "Alice", "public comment"),
-		{
-			ID:     "2",
-			Author: api.User{DisplayName: "Bob"},
-			Body: &api.ADFDocument{
-				Type: "doc", Version: 1,
-				Content: []*api.ADFNode{{Type: "paragraph", Content: []*api.ADFNode{{Type: "text", Text: "restricted"}}}},
-			},
-			Created:    "2024-01-15T11:00:00.000Z",
-			Visibility: &api.CommentVisibility{Type: "role", Value: "Administrators"},
-		},
-	}
-	server := newTestCommentsServer(t, comments)
-	defer server.Close()
-
-	opts, stdout, _ := newCommentsOpts(t, server)
-	opts.Extended = true
-	err := runList(context.Background(), opts, "TEST-1", 50, false, "")
-	testutil.RequireNoError(t, err)
-
-	output := stdout.String()
-	testutil.Contains(t, output, "VISIBILITY")
-	testutil.Contains(t, output, "Administrators")
-	// Table mode: verify the VISIBILITY column contains "-" for the nil-visibility row.
-	// We check for "| - |" which only matches a dash cell, not date hyphens.
-	lines := strings.Split(strings.TrimSpace(output), "\n")
-	if len(lines) >= 2 && !strings.Contains(lines[1], "| - |") {
-		t.Errorf("expected nil visibility to render as '- ' cell in first data row, got %q", lines[1])
-	}
-}
-
-func TestRunList_FullTextExtended_VisibilityField(t *testing.T) {
-	t.Parallel()
-	comments := []api.Comment{
-		plainComment("1", "Alice", "public comment"),
-		{
-			ID:     "2",
-			Author: api.User{DisplayName: "Bob"},
-			Body: &api.ADFDocument{
-				Type: "doc", Version: 1,
-				Content: []*api.ADFNode{{Type: "paragraph", Content: []*api.ADFNode{{Type: "text", Text: "restricted"}}}},
-			},
-			Created:    "2024-01-15T11:00:00.000Z",
-			Visibility: &api.CommentVisibility{Type: "role", Value: "Administrators"},
-		},
-	}
-	server := newTestCommentsServer(t, comments)
-	defer server.Close()
-
-	opts, stdout, _ := newCommentsOpts(t, server)
-	opts.Extended = true
-	err := runList(context.Background(), opts, "TEST-1", 50, true, "")
-	testutil.RequireNoError(t, err)
-
-	output := stdout.String()
-	testutil.Contains(t, output, "Visibility:")
-	testutil.Contains(t, output, "Administrators")
-	testutil.Contains(t, output, "Visibility: -")
-}
-
-// commentsServerWithTotal is like newTestCommentsServer but lets the caller
-// set Total independently from len(comments), so pagination hasMore can be
-// exercised explicitly.
 func commentsServerWithTotal(comments []api.Comment, total int) *httptest.Server {
 	return httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		response := api.CommentsResponse{
@@ -434,7 +328,7 @@ func newCommentsOpts(t *testing.T, server *httptest.Server) (*root.Options, *byt
 	return opts, &stdout, &stderr
 }
 
-func TestRunList_FullTextBlockSpacing(t *testing.T) {
+func TestRunList_FullTextRemainsTable(t *testing.T) {
 	t.Parallel()
 	comments := []api.Comment{
 		plainComment("11", "Alice", "First comment body"),
@@ -444,18 +338,17 @@ func TestRunList_FullTextBlockSpacing(t *testing.T) {
 	defer server.Close()
 
 	opts, stdout, _ := newCommentsOpts(t, server)
-	err := runList(context.Background(), opts, "TEST-1", 50, true, "")
+	err := runList(context.Background(), opts, "TEST-1", 50, "", true, "")
 	testutil.RequireNoError(t, err)
 
 	out := stdout.String()
-	// Each comment block ends with "Body: <text>\n" and the second block starts with "ID: 22".
-	// A blank line between blocks means "Body: First comment body\n\nID: 22" appears.
-	if !strings.Contains(out, "First comment body\n\nID: 22") {
-		t.Errorf("expected blank line between comment blocks; got:\n%s", out)
-	}
+	testutil.Contains(t, out, "ID | AUTHOR | CREATED | BODY")
+	testutil.NotContains(t, out, "ID:")
+	testutil.Contains(t, out, "First comment body")
+	testutil.Contains(t, out, "Second comment body")
 }
 
-func TestRunList_FullTextPaginationOnStdout(t *testing.T) {
+func TestRunList_FullTextPaginationOnStderr(t *testing.T) {
 	t.Parallel()
 	comments := []api.Comment{plainComment("1", "Alice", "hello")}
 	// Total=5 means there are more pages after this one.
@@ -463,14 +356,14 @@ func TestRunList_FullTextPaginationOnStdout(t *testing.T) {
 	defer server.Close()
 
 	opts, stdout, stderr := newCommentsOpts(t, server)
-	err := runList(context.Background(), opts, "TEST-1", 1, true, "")
+	err := runList(context.Background(), opts, "TEST-1", 1, "", true, "")
 	testutil.RequireNoError(t, err)
 
-	if !strings.Contains(stdout.String(), "More results available") {
-		t.Errorf("pagination hint should appear on stdout, got stdout=%q stderr=%q", stdout.String(), stderr.String())
+	if strings.Contains(stdout.String(), "More results available") {
+		t.Errorf("pagination hint should not appear on stdout: %q", stdout.String())
 	}
-	if strings.Contains(stderr.String(), "More results available") {
-		t.Errorf("pagination hint should NOT appear on stderr: %q", stderr.String())
+	if !strings.Contains(stderr.String(), "More results available") {
+		t.Errorf("pagination hint should appear on stderr: %q", stderr.String())
 	}
 }
 
@@ -485,7 +378,7 @@ func TestRunList_IDOnlyEmitsIDsOnePerLine(t *testing.T) {
 
 	opts, stdout, stderr := newCommentsOpts(t, server)
 	opts.IDOnly = true
-	err := runList(context.Background(), opts, "TEST-1", 50, false, "")
+	err := runList(context.Background(), opts, "TEST-1", 50, "", false, "")
 	testutil.RequireNoError(t, err)
 
 	want := "11\n22\n"
@@ -503,15 +396,50 @@ func TestRunList_IDOnlyWithMoreResultsAppendsContinuation(t *testing.T) {
 	server := commentsServerWithTotal(comments, 5)
 	defer server.Close()
 
-	opts, stdout, _ := newCommentsOpts(t, server)
+	opts, stdout, stderr := newCommentsOpts(t, server)
 	opts.IDOnly = true
-	err := runList(context.Background(), opts, "TEST-1", 1, false, "")
+	err := runList(context.Background(), opts, "TEST-1", 1, "", false, "")
 	testutil.RequireNoError(t, err)
 
-	want := "1\nMore results available (use --next-page-token to fetch next page)\n"
+	want := "1\n"
 	if stdout.String() != want {
 		t.Errorf("stdout:\ngot:  %q\nwant: %q", stdout.String(), want)
 	}
+	testutil.Equal(t, "More results available (next: 1)\n", stderr.String())
+}
+
+func TestRunList_ContinuationFetchesFollowUpPage(t *testing.T) {
+	t.Parallel()
+	var calls atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		start := r.URL.Query().Get("startAt")
+		call := calls.Add(1)
+		if (call == 1 && start != "") || (call == 2 && start != "1") {
+			t.Errorf("request %d startAt = %q", call, start)
+		}
+		comment := plainComment("1", "Alice", "first")
+		startAt := 0
+		if start == "1" {
+			comment = plainComment("2", "Bob", "second")
+			startAt = 1
+		}
+		_ = json.NewEncoder(w).Encode(api.CommentsResponse{
+			StartAt: startAt, MaxResults: 1, Total: 2, Comments: []api.Comment{comment},
+		})
+	}))
+	defer server.Close()
+
+	opts, stdout, stderr := newCommentsOpts(t, server)
+	testutil.RequireNoError(t, runList(context.Background(), opts, "TEST-1", 1, "", false, ""))
+	testutil.Contains(t, stdout.String(), "1 | Alice")
+	testutil.Equal(t, "More results available (next: 1)\n", stderr.String())
+
+	stdout.Reset()
+	stderr.Reset()
+	testutil.RequireNoError(t, runList(context.Background(), opts, "TEST-1", 1, "1", false, ""))
+	testutil.Contains(t, stdout.String(), "2 | Bob")
+	testutil.Equal(t, "", stderr.String())
+	testutil.Equal(t, int32(2), calls.Load())
 }
 
 func TestRunList_EmptyNeverEmitsSpuriousPaginationHint(t *testing.T) {
@@ -524,7 +452,7 @@ func TestRunList_EmptyNeverEmitsSpuriousPaginationHint(t *testing.T) {
 	defer server.Close()
 
 	opts, stdout, stderr := newCommentsOpts(t, server)
-	err := runList(context.Background(), opts, "TEST-1", 50, false, "")
+	err := runList(context.Background(), opts, "TEST-1", 50, "", false, "")
 	testutil.RequireNoError(t, err)
 
 	if strings.Contains(stdout.String(), "More results available") {
@@ -542,7 +470,7 @@ func TestRunList_EmptyWithIDOnly_EmitsNothing(t *testing.T) {
 
 	opts, stdout, stderr := newCommentsOpts(t, server)
 	opts.IDOnly = true
-	err := runList(context.Background(), opts, "TEST-1", 50, false, "")
+	err := runList(context.Background(), opts, "TEST-1", 50, "", false, "")
 	testutil.RequireNoError(t, err)
 
 	if stdout.String() != "" {
@@ -559,7 +487,7 @@ func TestRunList_EmptyDefaultGoesToStdout(t *testing.T) {
 	defer server.Close()
 
 	opts, stdout, stderr := newCommentsOpts(t, server)
-	err := runList(context.Background(), opts, "TEST-1", 50, false, "")
+	err := runList(context.Background(), opts, "TEST-1", 50, "", false, "")
 	testutil.RequireNoError(t, err)
 
 	if !strings.Contains(stdout.String(), "No comments on TEST-1") {
@@ -643,13 +571,13 @@ func TestRunList_MultipleCommentsFullMode(t *testing.T) {
 	}
 	opts.SetAPIClient(client)
 
-	err = runList(context.Background(), opts, "TEST-1", 50, true, "")
+	err = runList(context.Background(), opts, "TEST-1", 50, "", true, "")
 	testutil.RequireNoError(t, err)
 
 	output := stdout.String()
 	testutil.Contains(t, output, "First comment")
 	testutil.Contains(t, output, "Second comment")
-	// Comments are now rendered as DetailSections with blank line separators (renderer-owned)
+	testutil.Contains(t, output, "ID | AUTHOR | CREATED | BODY")
 }
 
 func TestRunAdd_IDOnly(t *testing.T) {
@@ -677,6 +605,84 @@ func TestRunAdd_IDOnly(t *testing.T) {
 	err = runAdd(context.Background(), opts, "TEST-1", "test body")
 	testutil.RequireNoError(t, err)
 	testutil.Equal(t, stdout.String(), "21276\n")
+}
+
+// TestRunAdd_RawADFBodyPassthrough verifies that a --body value which is
+// itself a JSON-encoded ADF document is sent to the API as a structured ADF
+// object, preserved exactly — including an inlineCard node the markdown
+// converter has no syntax to produce, and a text node whose JSON source
+// contains an escaped "\n". The latter proves body escape handling (meant
+// for markdown convenience) does not run ahead of raw-ADF detection and
+// corrupt the JSON before it's parsed. See #484.
+func TestRunAdd_RawADFBodyPassthrough(t *testing.T) {
+	t.Parallel()
+	var capturedBody []byte
+
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodPost {
+			capturedBody, _ = io.ReadAll(r.Body)
+			w.WriteHeader(http.StatusCreated)
+			_ = json.NewEncoder(w).Encode(api.Comment{
+				ID:     "21276",
+				Author: api.User{DisplayName: "Alice"},
+			})
+			return
+		}
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer server.Close()
+
+	client, err := api.New(api.ClientConfig{URL: server.URL, Email: "test@test.com", APIToken: "token"})
+	testutil.RequireNoError(t, err)
+
+	rawADF := `{
+		"type": "doc",
+		"version": 1,
+		"content": [
+			{
+				"type": "paragraph",
+				"content": [
+					{"type": "text", "text": "Line one\nLine two"},
+					{"type": "inlineCard", "attrs": {"url": "https://example.com/doc"}}
+				]
+			}
+		]
+	}`
+
+	var stdout bytes.Buffer
+	opts := &root.Options{Stdout: &stdout, Stderr: &bytes.Buffer{}}
+	opts.SetAPIClient(client)
+
+	err = runAdd(context.Background(), opts, "TEST-1", rawADF)
+	testutil.RequireNoError(t, err)
+
+	testutil.NotEmpty(t, capturedBody)
+
+	var reqBody map[string]any
+	err = json.Unmarshal(capturedBody, &reqBody)
+	testutil.RequireNoError(t, err)
+
+	body := reqBody["body"].(map[string]any)
+	testutil.Equal(t, body["type"], "doc")
+
+	content := body["content"].([]any)
+	testutil.Len(t, content, 1)
+	para := content[0].(map[string]any)
+	paraContent := para["content"].([]any)
+	testutil.Len(t, paraContent, 2)
+
+	textNode := paraContent[0].(map[string]any)
+	testutil.Equal(t, textNode["type"], "text")
+	// The escaped "\n" from the JSON source decodes to a real newline via
+	// ordinary JSON unmarshaling — it must not be pre-mangled by
+	// text.InterpretEscapesUnlessRawADF before the raw-ADF detector and
+	// parser ever see the JSON.
+	testutil.Equal(t, textNode["text"], "Line one\nLine two")
+
+	cardNode := paraContent[1].(map[string]any)
+	testutil.Equal(t, cardNode["type"], "inlineCard")
+	cardAttrs := cardNode["attrs"].(map[string]any)
+	testutil.Equal(t, cardAttrs["url"], "https://example.com/doc")
 }
 
 func TestRunAdd_PostState(t *testing.T) {
@@ -745,5 +751,175 @@ func TestRunDelete_EmitsText(t *testing.T) {
 	err = runDelete(context.Background(), opts, "PROJ-1", "12345")
 	testutil.RequireNoError(t, err)
 	testutil.Equal(t, stdout.String(), "Deleted comment 12345 from PROJ-1\n")
+	testutil.Equal(t, stderr.String(), "")
+}
+
+func TestNewUpdateCmd_RequiresBodyAndTwoArgs(t *testing.T) {
+	t.Parallel()
+	cmd := newUpdateCmd(&root.Options{})
+	testutil.Equal(t, cmd.Use, "update <issue-key> <comment-id>")
+	testutil.Error(t, cmd.Args(cmd, []string{"PROJ-1"}))
+	testutil.NoError(t, cmd.Args(cmd, []string{"PROJ-1", "10001"}))
+
+	flag := cmd.Flags().Lookup("body")
+	testutil.NotNil(t, flag)
+	testutil.Equal(t, flag.Shorthand, "b")
+
+	force := cmd.Flags().Lookup("force")
+	testutil.NotNil(t, force)
+	testutil.Equal(t, force.Shorthand, "")
+
+	cmd.SetArgs([]string{"PROJ-1", "10001"})
+	cmd.SetOut(&bytes.Buffer{})
+	cmd.SetErr(&bytes.Buffer{})
+	err := cmd.Execute()
+	testutil.Error(t, err)
+	testutil.Contains(t, err.Error(), `required flag(s) "body" not set`)
+}
+
+func TestRunUpdate_PostState(t *testing.T) {
+	t.Parallel()
+	var method, path string
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		method, path = r.Method, r.URL.Path
+		_ = json.NewEncoder(w).Encode(api.Comment{
+			ID:      "10001",
+			Author:  api.User{DisplayName: "Alice"},
+			Created: "2024-06-15T10:00:00Z",
+		})
+	}))
+	defer server.Close()
+
+	client, err := api.New(api.ClientConfig{URL: server.URL, Email: "test@test.com", APIToken: "token"})
+	testutil.RequireNoError(t, err)
+
+	var stdout bytes.Buffer
+	opts := &root.Options{Stdout: &stdout, Stderr: &bytes.Buffer{}}
+	opts.SetAPIClient(client)
+
+	err = runUpdate(context.Background(), opts, "PROJ-1", "10001", "Corrected text", true)
+	testutil.RequireNoError(t, err)
+	testutil.Equal(t, method, http.MethodPut)
+	testutil.Equal(t, path, "/rest/api/3/issue/PROJ-1/comment/10001")
+	testutil.Contains(t, stdout.String(), "PROJ-1 #10001")
+	testutil.Contains(t, stdout.String(), "Alice")
+}
+
+func TestRunUpdate_IDOnly(t *testing.T) {
+	t.Parallel()
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_ = json.NewEncoder(w).Encode(api.Comment{ID: "10001"})
+	}))
+	defer server.Close()
+
+	client, err := api.New(api.ClientConfig{URL: server.URL, Email: "test@test.com", APIToken: "token"})
+	testutil.RequireNoError(t, err)
+
+	var stdout bytes.Buffer
+	opts := &root.Options{Stdout: &stdout, Stderr: &bytes.Buffer{}, IDOnly: true}
+	opts.SetAPIClient(client)
+
+	err = runUpdate(context.Background(), opts, "PROJ-1", "10001", "Corrected text", true)
+	testutil.RequireNoError(t, err)
+	testutil.Equal(t, stdout.String(), "10001\n")
+}
+
+// TestRunUpdate_RawADFBodyPassthrough mirrors TestRunAdd_RawADFBodyPassthrough:
+// a raw ADF --body, including an escaped "\n" and an inlineCard, must reach
+// the API unmodified.
+func TestRunUpdate_RawADFBodyPassthrough(t *testing.T) {
+	t.Parallel()
+	var capturedBody []byte
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		capturedBody, _ = io.ReadAll(r.Body)
+		_ = json.NewEncoder(w).Encode(api.Comment{ID: "10001"})
+	}))
+	defer server.Close()
+
+	client, err := api.New(api.ClientConfig{URL: server.URL, Email: "test@test.com", APIToken: "token"})
+	testutil.RequireNoError(t, err)
+
+	rawADF := `{"type":"doc","version":1,"content":[{"type":"paragraph","content":[` +
+		`{"type":"text","text":"Line one\nLine two"},` +
+		`{"type":"inlineCard","attrs":{"url":"https://example.com/doc"}}]}]}`
+
+	opts := &root.Options{Stdout: &bytes.Buffer{}, Stderr: &bytes.Buffer{}}
+	opts.SetAPIClient(client)
+
+	err = runUpdate(context.Background(), opts, "PROJ-1", "10001", rawADF, true)
+	testutil.RequireNoError(t, err)
+
+	var req map[string]any
+	testutil.RequireNoError(t, json.Unmarshal(capturedBody, &req))
+	para := req["body"].(map[string]any)["content"].([]any)[0].(map[string]any)
+	nodes := para["content"].([]any)
+	testutil.Len(t, nodes, 2)
+	testutil.Equal(t, nodes[0].(map[string]any)["text"], "Line one\nLine two")
+	testutil.Equal(t, nodes[1].(map[string]any)["type"], "inlineCard")
+}
+
+func newUpdateTestServer(t *testing.T, calls *atomic.Int32) *httptest.Server {
+	t.Helper()
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		calls.Add(1)
+		_ = json.NewEncoder(w).Encode(api.Comment{ID: "10001", Author: api.User{DisplayName: "Alice"}})
+	}))
+	t.Cleanup(server.Close)
+	return server
+}
+
+func TestRunUpdate_PromptDeclined_DoesNotWrite(t *testing.T) {
+	t.Parallel()
+	var calls atomic.Int32
+	server := newUpdateTestServer(t, &calls)
+
+	client, err := api.New(api.ClientConfig{URL: server.URL, Email: "test@test.com", APIToken: "token"})
+	testutil.RequireNoError(t, err)
+
+	var stdout, stderr bytes.Buffer
+	opts := &root.Options{Stdout: &stdout, Stderr: &stderr, Stdin: strings.NewReader("n\n")}
+	opts.SetAPIClient(client)
+
+	err = runUpdate(context.Background(), opts, "PROJ-1", "10001", "Corrected text", false)
+	testutil.RequireNoError(t, err)
+	testutil.Equal(t, calls.Load(), int32(0))
+	testutil.Contains(t, stderr.String(), "replace the body of comment 10001 on PROJ-1")
+	testutil.Equal(t, stdout.String(), "Update cancelled.\n")
+}
+
+func TestRunUpdate_PromptConfirmed_Writes(t *testing.T) {
+	t.Parallel()
+	var calls atomic.Int32
+	server := newUpdateTestServer(t, &calls)
+
+	client, err := api.New(api.ClientConfig{URL: server.URL, Email: "test@test.com", APIToken: "token"})
+	testutil.RequireNoError(t, err)
+
+	var stdout bytes.Buffer
+	opts := &root.Options{Stdout: &stdout, Stderr: &bytes.Buffer{}, Stdin: strings.NewReader("y\n")}
+	opts.SetAPIClient(client)
+
+	err = runUpdate(context.Background(), opts, "PROJ-1", "10001", "Corrected text", false)
+	testutil.RequireNoError(t, err)
+	testutil.Equal(t, calls.Load(), int32(1))
+	testutil.Contains(t, stdout.String(), "PROJ-1 #10001")
+}
+
+func TestRunUpdate_NonInteractiveWithoutForce_FailsWithoutWriting(t *testing.T) {
+	t.Parallel()
+	var calls atomic.Int32
+	server := newUpdateTestServer(t, &calls)
+
+	client, err := api.New(api.ClientConfig{URL: server.URL, Email: "test@test.com", APIToken: "token"})
+	testutil.RequireNoError(t, err)
+
+	var stderr bytes.Buffer
+	opts := &root.Options{Stdout: &bytes.Buffer{}, Stderr: &stderr, Stdin: strings.NewReader(""), NonInteractive: true}
+	opts.SetAPIClient(client)
+
+	err = runUpdate(context.Background(), opts, "PROJ-1", "10001", "Corrected text", false)
+	testutil.Error(t, err)
+	testutil.True(t, errors.Is(err, prompt.ErrConfirmationRequired))
+	testutil.Equal(t, calls.Load(), int32(0))
 	testutil.Equal(t, stderr.String(), "")
 }

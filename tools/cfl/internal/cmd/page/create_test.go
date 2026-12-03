@@ -100,6 +100,9 @@ func TestRunCreate_HTMLFile_Legacy(t *testing.T) {
 		case r.Method == "GET" && strings.Contains(r.URL.Path, "/spaces"):
 			w.WriteHeader(http.StatusOK)
 			_, _ = w.Write([]byte(`{"results": [{"id": "123456", "key": "DEV"}]}`))
+		case r.Method == "GET" && strings.Contains(r.URL.Path, "/pages/"):
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte(storedCreatedPageJSON(receivedBody)))
 		case r.Method == "POST" && strings.Contains(r.URL.Path, "/pages"):
 			body, _ := io.ReadAll(r.Body)
 			_ = json.Unmarshal(body, &receivedBody)
@@ -116,11 +119,11 @@ func TestRunCreate_HTMLFile_Legacy(t *testing.T) {
 	rootOpts.SetAPIClient(client)
 
 	opts := &createOptions{
-		Options: rootOpts,
-		space:   "DEV",
-		title:   "Test Page",
-		file:    htmlFile,
-		legacy:  true, // Use legacy mode for HTML files
+		Options:    rootOpts,
+		space:      "DEV",
+		title:      "Test Page",
+		file:       htmlFile,
+		bodyFormat: bodyFormatXHTML,
 	}
 
 	err = runCreate(context.Background(), opts)
@@ -147,6 +150,9 @@ func TestRunCreate_NoMarkdownFlag_Legacy(t *testing.T) {
 		case r.Method == "GET" && strings.Contains(r.URL.Path, "/spaces"):
 			w.WriteHeader(http.StatusOK)
 			_, _ = w.Write([]byte(`{"results": [{"id": "123456", "key": "DEV"}]}`))
+		case r.Method == "GET" && strings.Contains(r.URL.Path, "/pages/"):
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte(storedCreatedPageJSON(receivedBody)))
 		case r.Method == "POST" && strings.Contains(r.URL.Path, "/pages"):
 			body, _ := io.ReadAll(r.Body)
 			_ = json.Unmarshal(body, &receivedBody)
@@ -162,14 +168,12 @@ func TestRunCreate_NoMarkdownFlag_Legacy(t *testing.T) {
 	client := api.NewClient(server.URL, "test@example.com", "token")
 	rootOpts.SetAPIClient(client)
 
-	useMd := false
 	opts := &createOptions{
-		Options:  rootOpts,
-		space:    "DEV",
-		title:    "Test Page",
-		file:     mdFile,
-		markdown: &useMd, // Force no markdown conversion
-		legacy:   true,   // Use legacy mode for storage format
+		Options:    rootOpts,
+		space:      "DEV",
+		title:      "Test Page",
+		file:       mdFile,
+		bodyFormat: bodyFormatXHTML,
 	}
 
 	err = runCreate(context.Background(), opts)
@@ -306,6 +310,9 @@ func TestRunCreate_WithParent(t *testing.T) {
 		case r.Method == "GET" && strings.Contains(r.URL.Path, "/spaces"):
 			w.WriteHeader(http.StatusOK)
 			_, _ = w.Write([]byte(`{"results": [{"id": "123456", "key": "DEV"}]}`))
+		case r.Method == "GET" && strings.Contains(r.URL.Path, "/pages/"):
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte(storedCreatedPageJSON(receivedBody)))
 		case r.Method == "POST" && strings.Contains(r.URL.Path, "/pages"):
 			body, _ := io.ReadAll(r.Body)
 			_ = json.Unmarshal(body, &receivedBody)
@@ -349,6 +356,9 @@ func TestRunCreate_MarkdownConversion_Legacy(t *testing.T) {
 		case r.Method == "GET" && strings.Contains(r.URL.Path, "/spaces"):
 			w.WriteHeader(http.StatusOK)
 			_, _ = w.Write([]byte(`{"results": [{"id": "123456", "key": "DEV"}]}`))
+		case r.Method == "GET" && strings.Contains(r.URL.Path, "/pages/"):
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte(storedCreatedPageJSON(receivedBody)))
 		case r.Method == "POST" && strings.Contains(r.URL.Path, "/pages"):
 			body, _ := io.ReadAll(r.Body)
 			_ = json.Unmarshal(body, &receivedBody)
@@ -398,6 +408,9 @@ func TestRunCreate_MarkdownToADF(t *testing.T) {
 		case r.Method == "GET" && strings.Contains(r.URL.Path, "/spaces"):
 			w.WriteHeader(http.StatusOK)
 			_, _ = w.Write([]byte(`{"results": [{"id": "123456", "key": "DEV"}]}`))
+		case r.Method == "GET" && strings.Contains(r.URL.Path, "/pages/"):
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte(storedCreatedPageJSON(receivedBody)))
 		case r.Method == "POST" && strings.Contains(r.URL.Path, "/pages"):
 			body, _ := io.ReadAll(r.Body)
 			_ = json.Unmarshal(body, &receivedBody)
@@ -464,6 +477,9 @@ func TestRunCreate_Stdin_ADF(t *testing.T) {
 		case r.Method == "GET" && strings.Contains(r.URL.Path, "/spaces"):
 			w.WriteHeader(http.StatusOK)
 			_, _ = w.Write([]byte(`{"results": [{"id": "123456", "key": "DEV"}]}`))
+		case r.Method == "GET" && strings.Contains(r.URL.Path, "/pages/"):
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte(storedCreatedPageJSON(receivedBody)))
 		case r.Method == "POST" && strings.Contains(r.URL.Path, "/pages"):
 			body, _ := io.ReadAll(r.Body)
 			_ = json.Unmarshal(body, &receivedBody)
@@ -507,6 +523,9 @@ func TestRunCreate_Stdin_Legacy(t *testing.T) {
 		case r.Method == "GET" && strings.Contains(r.URL.Path, "/spaces"):
 			w.WriteHeader(http.StatusOK)
 			_, _ = w.Write([]byte(`{"results": [{"id": "123456", "key": "DEV"}]}`))
+		case r.Method == "GET" && strings.Contains(r.URL.Path, "/pages/"):
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte(storedCreatedPageJSON(receivedBody)))
 		case r.Method == "POST" && strings.Contains(r.URL.Path, "/pages"):
 			body, _ := io.ReadAll(r.Body)
 			_ = json.Unmarshal(body, &receivedBody)
@@ -550,6 +569,9 @@ func TestRunCreate_Stdin_NoMarkdown_Legacy(t *testing.T) {
 		case r.Method == "GET" && strings.Contains(r.URL.Path, "/spaces"):
 			w.WriteHeader(http.StatusOK)
 			_, _ = w.Write([]byte(`{"results": [{"id": "123456", "key": "DEV"}]}`))
+		case r.Method == "GET" && strings.Contains(r.URL.Path, "/pages/"):
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte(storedCreatedPageJSON(receivedBody)))
 		case r.Method == "POST" && strings.Contains(r.URL.Path, "/pages"):
 			body, _ := io.ReadAll(r.Body)
 			_ = json.Unmarshal(body, &receivedBody)
@@ -566,13 +588,11 @@ func TestRunCreate_Stdin_NoMarkdown_Legacy(t *testing.T) {
 	client := api.NewClient(server.URL, "test@example.com", "token")
 	rootOpts.SetAPIClient(client)
 
-	useMd := false
 	opts := &createOptions{
-		Options:  rootOpts,
-		space:    "DEV",
-		title:    "Test Page",
-		markdown: &useMd,
-		legacy:   true,
+		Options:    rootOpts,
+		space:      "DEV",
+		title:      "Test Page",
+		bodyFormat: bodyFormatXHTML,
 	}
 
 	err := runCreate(context.Background(), opts)
@@ -594,6 +614,9 @@ func TestRunCreate_StorageFlag_Stdin(t *testing.T) {
 		case r.Method == "GET" && strings.Contains(r.URL.Path, "/spaces"):
 			w.WriteHeader(http.StatusOK)
 			_, _ = w.Write([]byte(`{"results": [{"id": "123456", "key": "DEV"}]}`))
+		case r.Method == "GET" && strings.Contains(r.URL.Path, "/pages/"):
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte(storedCreatedPageJSON(receivedBody)))
 		case r.Method == "POST" && strings.Contains(r.URL.Path, "/pages"):
 			body, _ := io.ReadAll(r.Body)
 			_ = json.Unmarshal(body, &receivedBody)
@@ -610,13 +633,11 @@ func TestRunCreate_StorageFlag_Stdin(t *testing.T) {
 	client := api.NewClient(server.URL, "test@example.com", "token")
 	rootOpts.SetAPIClient(client)
 
-	useMd := false
 	opts := &createOptions{
-		Options:  rootOpts,
-		space:    "DEV",
-		title:    "Test Page",
-		storage:  true,
-		markdown: &useMd,
+		Options:    rootOpts,
+		space:      "DEV",
+		title:      "Test Page",
+		bodyFormat: bodyFormatXHTML,
 	}
 
 	err := runCreate(context.Background(), opts)
@@ -645,6 +666,9 @@ func TestRunCreate_StorageFlag_File(t *testing.T) {
 		case r.Method == "GET" && strings.Contains(r.URL.Path, "/spaces"):
 			w.WriteHeader(http.StatusOK)
 			_, _ = w.Write([]byte(`{"results": [{"id": "123456", "key": "DEV"}]}`))
+		case r.Method == "GET" && strings.Contains(r.URL.Path, "/pages/"):
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte(storedCreatedPageJSON(receivedBody)))
 		case r.Method == "POST" && strings.Contains(r.URL.Path, "/pages"):
 			body, _ := io.ReadAll(r.Body)
 			_ = json.Unmarshal(body, &receivedBody)
@@ -660,14 +684,12 @@ func TestRunCreate_StorageFlag_File(t *testing.T) {
 	client := api.NewClient(server.URL, "test@example.com", "token")
 	rootOpts.SetAPIClient(client)
 
-	useMd := false
 	opts := &createOptions{
-		Options:  rootOpts,
-		space:    "DEV",
-		title:    "Test Page",
-		file:     htmlFile,
-		storage:  true,
-		markdown: &useMd,
+		Options:    rootOpts,
+		space:      "DEV",
+		title:      "Test Page",
+		file:       htmlFile,
+		bodyFormat: bodyFormatXHTML,
 	}
 
 	err = runCreate(context.Background(), opts)
@@ -689,6 +711,9 @@ func TestRunCreate_ComplexMarkdown_ADF(t *testing.T) {
 		case r.Method == "GET" && strings.Contains(r.URL.Path, "/spaces"):
 			w.WriteHeader(http.StatusOK)
 			_, _ = w.Write([]byte(`{"results": [{"id": "123456", "key": "DEV"}]}`))
+		case r.Method == "GET" && strings.Contains(r.URL.Path, "/pages/"):
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte(storedCreatedPageJSON(receivedBody)))
 		case r.Method == "POST" && strings.Contains(r.URL.Path, "/pages"):
 			body, _ := io.ReadAll(r.Body)
 			_ = json.Unmarshal(body, &receivedBody)
@@ -839,6 +864,9 @@ func mockCreateBodyServer(t *testing.T, received *map[string]any) *httptest.Serv
 		case r.Method == "GET" && strings.Contains(r.URL.Path, "/spaces"):
 			w.WriteHeader(http.StatusOK)
 			_, _ = w.Write([]byte(`{"results": [{"id": "123456", "key": "DEV"}]}`))
+		case r.Method == "GET" && strings.Contains(r.URL.Path, "/pages/"):
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte(storedCreatedPageJSON(*received)))
 		case r.Method == "POST" && strings.Contains(r.URL.Path, "/pages"):
 			body, _ := io.ReadAll(r.Body)
 			_ = json.Unmarshal(body, received)
@@ -881,7 +909,7 @@ func TestRunCreate_FileDash_Stdin_ADF(t *testing.T) {
 	testutil.Contains(t, content, `"type":"strong"`)
 }
 
-// "--file - --storage" pipes raw storage XHTML through unchanged.
+// "--file - --body-format xhtml" pipes storage XHTML through unchanged.
 func TestRunCreate_FileDash_Stdin_Storage(t *testing.T) {
 	t.Parallel()
 	var receivedBody map[string]any
@@ -893,14 +921,12 @@ func TestRunCreate_FileDash_Stdin_Storage(t *testing.T) {
 	client := api.NewClient(server.URL, "test@example.com", "token")
 	rootOpts.SetAPIClient(client)
 
-	useMd := false
 	opts := &createOptions{
-		Options:  rootOpts,
-		space:    "DEV",
-		title:    "Test Page",
-		file:     "-",
-		storage:  true,
-		markdown: &useMd,
+		Options:    rootOpts,
+		space:      "DEV",
+		title:      "Test Page",
+		file:       "-",
+		bodyFormat: bodyFormatXHTML,
 	}
 
 	err := runCreate(context.Background(), opts)
@@ -912,7 +938,7 @@ func TestRunCreate_FileDash_Stdin_Storage(t *testing.T) {
 	testutil.Nil(t, bodyMap["atlas_doc_format"])
 }
 
-// "--file - --no-markdown" passes raw ADF JSON through to atlas_doc_format
+// "--file - --body-format adf" passes ADF JSON through to atlas_doc_format
 // unconverted (the shape INT-425's create_page(format="adf") relies on).
 func TestRunCreate_FileDash_Stdin_NoMarkdown_ADF(t *testing.T) {
 	t.Parallel()
@@ -926,13 +952,12 @@ func TestRunCreate_FileDash_Stdin_NoMarkdown_ADF(t *testing.T) {
 	client := api.NewClient(server.URL, "test@example.com", "token")
 	rootOpts.SetAPIClient(client)
 
-	useMd := false
 	opts := &createOptions{
-		Options:  rootOpts,
-		space:    "DEV",
-		title:    "Test Page",
-		file:     "-",
-		markdown: &useMd,
+		Options:    rootOpts,
+		space:      "DEV",
+		title:      "Test Page",
+		file:       "-",
+		bodyFormat: bodyFormatADF,
 	}
 
 	err := runCreate(context.Background(), opts)
@@ -997,4 +1022,21 @@ func TestRunCreate_FileDash_Stdin_Legacy(t *testing.T) {
 	testutil.Contains(t, content, "<h1")
 	testutil.Contains(t, content, "<strong>bold</strong>")
 	testutil.Nil(t, bodyMap["atlas_doc_format"])
+}
+
+// storedCreatedPageJSON reports a created page the way Confluence does: a GET
+// after the write returns the body that was stored. runCreate now reads the
+// page back to verify the write, so a fake without this branch answers 404
+// for a create that in fact succeeded.
+func storedCreatedPageJSON(received map[string]any) string {
+	fallback := `{"id":"99999","title":"Test","version":{"number":1}}`
+	body, ok := received["body"].(map[string]any)
+	if !ok {
+		return fallback
+	}
+	raw, err := json.Marshal(body)
+	if err != nil {
+		return fallback
+	}
+	return `{"id":"99999","title":"Test","version":{"number":1},"body":` + string(raw) + `}`
 }

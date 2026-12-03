@@ -3,8 +3,10 @@ package attachment
 import (
 	"bytes"
 	"context"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"path/filepath"
 	"testing"
 
 	"github.com/open-cli-collective/atlassian-go/testutil"
@@ -128,8 +130,7 @@ func TestRunList_Empty(t *testing.T) {
 
 	err := runList(context.Background(), opts)
 	testutil.RequireNoError(t, err)
-	// The empty-results banner used to be suppressed under -o json; #392
-	// removed that skip, so the banner now always prints to stderr.
+	// The empty-results banner always prints to stderr.
 	testutil.Contains(t, rootOpts.Stderr.(*bytes.Buffer).String(), "No attachments found.")
 }
 
@@ -156,106 +157,51 @@ func TestRunList_APIError(t *testing.T) {
 	testutil.Contains(t, err.Error(), "listing attachments")
 }
 
-func TestIsAttachmentReferenced(t *testing.T) {
-	t.Parallel()
-	tests := []struct {
-		name     string
-		filename string
-		content  string
-		expected bool
+func TestRunList_Limits(t *testing.T) {
+	for _, tt := range []struct {
+		name        string
+		limit       int
+		wantRequest bool
 	}{
-		{
-			name:     "ri:filename attribute match",
-			filename: "screenshot.png",
-			content:  `<ac:image><ri:attachment ri:filename="screenshot.png"/></ac:image>`,
-			expected: true,
-		},
-		{
-			name:     "not referenced",
-			filename: "unused.pdf",
-			content:  `<ac:image><ri:attachment ri:filename="other.png"/></ac:image>`,
-			expected: false,
-		},
-		{
-			name:     "plain filename in content",
-			filename: "document.docx",
-			content:  `<p>See the attached document.docx for details</p>`,
-			expected: true,
-		},
-		{
-			name:     "URL encoded filename with spaces",
-			filename: "my file.pdf",
-			content:  `<a href="/download/my%20file.pdf">Download</a>`,
-			expected: true,
-		},
-		{
-			name:     "empty content",
-			filename: "test.txt",
-			content:  "",
-			expected: false,
-		},
-		{
-			name:     "partial filename not matched",
-			filename: "report.pdf",
-			content:  `<ri:attachment ri:filename="annual-report.pdf"/>`,
-			expected: true, // substring match - contains "report.pdf"
-		},
-	}
-
-	for _, tt := range tests {
+		{name: "zero", limit: 0},
+		{name: "negative", limit: -1},
+		{name: "default", limit: 25, wantRequest: true},
+		{name: "positive", limit: 50, wantRequest: true},
+	} {
 		t.Run(tt.name, func(t *testing.T) {
-			t.Parallel()
-			result := isAttachmentReferenced(tt.filename, tt.content)
-			testutil.Equal(t, tt.expected, result)
+			requests := 0
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				requests++
+				testutil.Equal(t, fmt.Sprint(tt.limit), r.URL.Query().Get("limit"))
+				_, _ = w.Write([]byte(`{"results":[]}`))
+			}))
+			defer server.Close()
+			rootOpts := newListTestRootOptions()
+			rootOpts.SetAPIClient(api.NewClient(server.URL, "test@example.com", "token"))
+
+			err := runList(context.Background(), &listOptions{Options: rootOpts, pageID: "12345", limit: tt.limit})
+			if tt.wantRequest {
+				testutil.RequireNoError(t, err)
+				testutil.Equal(t, 1, requests)
+				return
+			}
+			testutil.RequireError(t, err)
+			testutil.Contains(t, err.Error(), "must be greater than 0")
+			testutil.Equal(t, 0, requests)
 		})
 	}
 }
 
-func TestFilterUnusedAttachments(t *testing.T) {
-	t.Parallel()
-	attachments := []api.Attachment{
-		{ID: "att1", Title: "used-image.png"},
-		{ID: "att2", Title: "unused-doc.pdf"},
-		{ID: "att3", Title: "another-used.jpg"},
-	}
+func TestList_InvalidLimitFailsBeforeConfig(t *testing.T) {
+	rootCmd, rootOpts := root.NewCmd()
+	rootOpts.ConfigPath = filepath.Join(t.TempDir(), "missing.yml")
+	Register(rootCmd, rootOpts)
+	rootCmd.SetArgs([]string{"attachment", "list", "--page", "12345", "--limit", "0"})
 
-	content := `<p>Here is an image:</p>
-<ac:image><ri:attachment ri:filename="used-image.png"/></ac:image>
-<p>And another:</p>
-<ac:image><ri:attachment ri:filename="another-used.jpg"/></ac:image>`
-
-	unused := filterUnusedAttachments(attachments, content)
-
-	testutil.Len(t, unused, 1)
-	testutil.Equal(t, "att2", unused[0].ID)
-	testutil.Equal(t, "unused-doc.pdf", unused[0].Title)
-}
-
-func TestFilterUnusedAttachments_AllUnused(t *testing.T) {
-	t.Parallel()
-	attachments := []api.Attachment{
-		{ID: "att1", Title: "orphan1.png"},
-		{ID: "att2", Title: "orphan2.pdf"},
-	}
-
-	content := `<p>This page has no attachment references</p>`
-
-	unused := filterUnusedAttachments(attachments, content)
-
-	testutil.Len(t, unused, 2)
-}
-
-func TestFilterUnusedAttachments_NoneUnused(t *testing.T) {
-	t.Parallel()
-	attachments := []api.Attachment{
-		{ID: "att1", Title: "used.png"},
-	}
-
-	content := `<ac:image><ri:attachment ri:filename="used.png"/></ac:image>`
-
-	unused := filterUnusedAttachments(attachments, content)
-
-	testutil.Empty(t, unused)
+	err := rootCmd.Execute()
+	testutil.RequireError(t, err)
+	testutil.Contains(t, err.Error(), "must be greater than 0")
+	testutil.NotContains(t, err.Error(), "config")
 }
 
 func TestRunList_UnusedFlag(t *testing.T) {

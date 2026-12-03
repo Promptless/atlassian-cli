@@ -14,7 +14,7 @@ func TestVersionDetail(t *testing.T) {
 	t.Parallel()
 	version := &api.Version{ID: "41699", Name: "Release 1", ProjectID: 10001, Released: true, ReleaseDate: "2026-10-22"}
 	counts := &api.VersionIssueCounts{IssuesFixedCount: 3, IssuesAffectedCount: 1, IssueCountWithCustomFieldsShowingVersion: 0}
-	model := VersionPresenter{}.PresentDetail(version, counts, false, false)
+	model := VersionPresenter{}.PresentDetail(version, counts, false)
 	want := &present.OutputModel{Sections: []present.Section{
 		msg("41699  Release 1"),
 		msg("Project ID: 10001   Released: yes   Archived: no"),
@@ -29,22 +29,18 @@ func TestVersionDescriptionModes(t *testing.T) {
 	version := &api.Version{ID: "41699", Name: "Release 1", ProjectID: 10001, Description: strings.Repeat("a", 600), Self: "https://example.atlassian.net/rest/api/3/version/41699"}
 	counts := &api.VersionIssueCounts{}
 	for _, tt := range []struct {
-		name               string
-		extended, fulltext bool
-		wantDescription    string
+		name            string
+		fulltext        bool
+		wantDescription string
 	}{
-		{"default truncation", false, false, strings.Repeat("a", 500) + "\n[truncated — use --fulltext for complete body]"},
-		{"full text", false, true, version.Description},
-		{"extended includes full text", true, false, version.Description},
+		{"default truncation", false, strings.Repeat("a", 500) + "\n[truncated — use --fulltext for complete body]"},
+		{"full text", true, version.Description},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
-			model := VersionPresenter{}.PresentDetail(version, counts, tt.extended, tt.fulltext)
+			model := VersionPresenter{}.PresentDetail(version, counts, tt.fulltext)
 			last := model.Sections[len(model.Sections)-1].(*present.MessageSection)
 			testutil.Equal(t, last.Message, tt.wantDescription)
-			if tt.extended {
-				testutil.Equal(t, model.Sections[4], present.Section(msg("URL: "+version.Self)))
-			}
 		})
 	}
 }

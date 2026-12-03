@@ -7,6 +7,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -73,6 +74,9 @@ func TestRunView_ExactOutput_Default(t *testing.T) {
 				"id": "12345",
 				"title": "Test Page",
 				"spaceId": "98765",
+				"parentId": "456",
+				"authorId": "author-1",
+				"createdAt": "2024-02-03T04:05:06Z",
 				"version": {"number": 3},
 				"body": {"storage": {"value": "<p>Hello <strong>World</strong></p>"}},
 				"_links": {"webui": "/pages/12345"}
@@ -100,6 +104,105 @@ func TestRunView_ExactOutput_Default(t *testing.T) {
 
 	testutil.Equal(t, "Title: Test Page\nID: 12345\nSpace: TEST (ID: 98765)\nVersion: 3\n\n"+expectedBody+"\n", rootOpts.Stdout.(*bytes.Buffer).String())
 	testutil.Equal(t, "", rootOpts.Stderr.(*bytes.Buffer).String())
+}
+
+func TestRunView_FullMetadataAcrossBodyFormats(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name      string
+		format    string
+		apiFormat string
+		body      string
+		wantBody  string
+	}{
+		{name: "markdown", format: bodyFormatMarkdown, apiFormat: "storage", body: `"storage":{"value":"<p>Hello</p>"}`, wantBody: "Hello"},
+		{name: "adf", format: bodyFormatADF, apiFormat: "atlas_doc_format", body: `"atlas_doc_format":{"value":"{\"type\":\"doc\",\"version\":1,\"content\":[]}"}`, wantBody: `{"type":"doc","version":1,"content":[]}`},
+		{name: "xhtml", format: bodyFormatXHTML, apiFormat: "storage", body: `"storage":{"value":"<p>Hello</p>"}`, wantBody: "<p>Hello</p>"},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				testutil.Equal(t, tt.apiFormat, r.URL.Query().Get("body-format"))
+				_, _ = w.Write([]byte(`{
+					"id":"12345","title":"Full Page","parentId":"456",
+					"authorId":"author-1","createdAt":"2024-02-03T04:05:06Z",
+					"version":{"number":3},"body":{` + tt.body + `}
+				}`))
+			}))
+			defer server.Close()
+
+			rootOpts := newViewTestRootOptions()
+			rootOpts.Full = true
+			rootOpts.SetAPIClient(api.NewClient(server.URL, "test@example.com", "token"))
+
+			err := runView(context.Background(), "12345", &viewOptions{Options: rootOpts, bodyFormat: tt.format})
+			testutil.RequireNoError(t, err)
+			testutil.Equal(t, "Title: Full Page\nID: 12345\nVersion: 3\nParent ID: 456\nCreated At: 2024-02-03T04:05:06Z\nAuthor ID: author-1\n\n"+tt.wantBody+"\n", rootOpts.Stdout.(*bytes.Buffer).String())
+		})
+	}
+}
+
+func TestRunView_FullOmitsAbsentMetadata(t *testing.T) {
+	t.Parallel()
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		testutil.Equal(t, "storage", r.URL.Query().Get("body-format"))
+		_, _ = w.Write([]byte(`{
+			"id":"12345","title":"Root Page","version":{"number":3},
+			"body":{"storage":{"value":"<p>Hello</p>"}}
+		}`))
+	}))
+	defer server.Close()
+
+	rootOpts := newViewTestRootOptions()
+	rootOpts.Full = true
+	rootOpts.SetAPIClient(api.NewClient(server.URL, "test@example.com", "token"))
+
+	err := runView(context.Background(), "12345", &viewOptions{Options: rootOpts})
+	testutil.RequireNoError(t, err)
+	testutil.Equal(t, "Title: Root Page\nID: 12345\nVersion: 3\n\nHello\n", rootOpts.Stdout.(*bytes.Buffer).String())
+}
+
+func TestRunView_FullContentOnlyFailsBeforeNetwork(t *testing.T) {
+	t.Parallel()
+	requests := 0
+	server := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { requests++ }))
+	defer server.Close()
+
+	rootOpts := newViewTestRootOptions()
+	rootOpts.Full = true
+	rootOpts.SetAPIClient(api.NewClient(server.URL, "test@example.com", "token"))
+	err := runView(context.Background(), "12345", &viewOptions{Options: rootOpts, contentOnly: true})
+	testutil.RequireError(t, err)
+	testutil.Contains(t, err.Error(), "--full is incompatible with --content-only")
+	testutil.Equal(t, 0, requests)
+	testutil.Equal(t, "", rootOpts.Stdout.(*bytes.Buffer).String())
+}
+
+func TestView_FullContentOnlyFailsBeforeConfig(t *testing.T) {
+	rootCmd, rootOpts := root.NewCmd()
+	rootOpts.ConfigPath = filepath.Join(t.TempDir(), "missing.yml")
+	Register(rootCmd, rootOpts)
+	rootCmd.SetArgs([]string{"page", "view", "12345", "--full", "--content-only"})
+
+	err := rootCmd.Execute()
+	testutil.RequireError(t, err)
+	testutil.Contains(t, err.Error(), "--full is incompatible with --content-only")
+	testutil.NotContains(t, err.Error(), "config")
+}
+
+func TestView_FullWebFailsBeforeConfig(t *testing.T) {
+	rootCmd, rootOpts := root.NewCmd()
+	rootOpts.ConfigPath = filepath.Join(t.TempDir(), "missing.yml")
+	Register(rootCmd, rootOpts)
+	rootCmd.SetArgs([]string{"page", "view", "12345", "--full", "--web"})
+
+	err := rootCmd.Execute()
+	testutil.RequireError(t, err)
+	testutil.Contains(t, err.Error(), "--full is incompatible with --web")
+	testutil.NotContains(t, err.Error(), "config")
 }
 
 func TestRunView_ExactOutput_ContentOnly(t *testing.T) {
@@ -155,8 +258,8 @@ func TestRunView_ExactOutput_Raw(t *testing.T) {
 	rootOpts.SetAPIClient(api.NewClient(server.URL, "test@example.com", "token"))
 
 	err := runView(context.Background(), "12345", &viewOptions{
-		Options: rootOpts,
-		raw:     true,
+		Options:    rootOpts,
+		bodyFormat: bodyFormatXHTML,
 	})
 	testutil.RequireNoError(t, err)
 
@@ -164,7 +267,7 @@ func TestRunView_ExactOutput_Raw(t *testing.T) {
 	testutil.Equal(t, "", rootOpts.Stderr.(*bytes.Buffer).String())
 }
 
-func TestRunView_ExactOutput_RawContentOnly_NoTruncate(t *testing.T) {
+func TestRunView_ExactXHTMLBypassesTruncation(t *testing.T) {
 	t.Parallel()
 
 	content := "<p>" + strings.Repeat("a", maxViewChars+10) + "</p>"
@@ -184,15 +287,64 @@ func TestRunView_ExactOutput_RawContentOnly_NoTruncate(t *testing.T) {
 	rootOpts.SetAPIClient(api.NewClient(server.URL, "test@example.com", "token"))
 
 	err := runView(context.Background(), "12345", &viewOptions{
-		Options:     rootOpts,
-		raw:         true,
-		contentOnly: true,
-		noTruncate:  true,
+		Options:    rootOpts,
+		bodyFormat: bodyFormatXHTML,
 	})
 	testutil.RequireNoError(t, err)
 
-	testutil.Equal(t, content+"\n", rootOpts.Stdout.(*bytes.Buffer).String())
+	testutil.Equal(t, "Title: Long Page\nID: 12345\nVersion: 1\n\n"+content+"\n", rootOpts.Stdout.(*bytes.Buffer).String())
 	testutil.Equal(t, "", rootOpts.Stderr.(*bytes.Buffer).String())
+}
+
+func TestRunView_ExactADFBypassesTruncation(t *testing.T) {
+	t.Parallel()
+
+	content := `{"type":"doc","version":1,"content":[{"type":"paragraph","content":[{"type":"text","text":"` + strings.Repeat("a", maxViewChars) + `"}]}]}`
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_ = json.NewEncoder(w).Encode(api.Page{
+			ID: "12345", Title: "Long ADF Page", Version: &api.Version{Number: 1},
+			Body: &api.Body{AtlasDocFormat: &api.BodyRepresentation{Representation: "atlas_doc_format", Value: content}},
+		})
+	}))
+	defer server.Close()
+
+	rootOpts := newViewTestRootOptions()
+	rootOpts.SetAPIClient(api.NewClient(server.URL, "test@example.com", "token"))
+	testutil.RequireNoError(t, runView(context.Background(), "12345", &viewOptions{Options: rootOpts, bodyFormat: bodyFormatADF}))
+
+	_, body, found := strings.Cut(rootOpts.Stdout.(*bytes.Buffer).String(), "\n\n")
+	testutil.True(t, found)
+	testutil.Equal(t, content+"\n", body)
+	testutil.True(t, json.Valid([]byte(body)))
+}
+
+func TestRunView_ExactEmptyContentOnly(t *testing.T) {
+	t.Parallel()
+
+	for _, tt := range []struct {
+		name       string
+		bodyFormat string
+		apiFormat  string
+		body       string
+	}{
+		{"ADF", bodyFormatADF, "atlas_doc_format", `"atlas_doc_format": {"value": ""}`},
+		{"XHTML", bodyFormatXHTML, "storage", `"storage": {"value": ""}`},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				testutil.Equal(t, tt.apiFormat, r.URL.Query().Get("body-format"))
+				_, _ = w.Write([]byte(`{"id":"12345","body":{` + tt.body + `}}`))
+			}))
+			defer server.Close()
+
+			rootOpts := newViewTestRootOptions()
+			rootOpts.SetAPIClient(api.NewClient(server.URL, "test@example.com", "token"))
+			err := runView(context.Background(), "12345", &viewOptions{Options: rootOpts, bodyFormat: tt.bodyFormat, contentOnly: true})
+			testutil.RequireNoError(t, err)
+			testutil.Equal(t, "", rootOpts.Stdout.(*bytes.Buffer).String())
+		})
+	}
 }
 
 func TestRunView_ExactOutput_DefaultMarkdown_NoTruncate(t *testing.T) {
@@ -267,10 +419,10 @@ func TestRunView_ExactOutput_ConversionFallback(t *testing.T) {
 		Options:     rootOpts,
 		contentOnly: true,
 	})
-	testutil.RequireNoError(t, err)
-
-	testutil.Equal(t, "{not-json\n", rootOpts.Stdout.(*bytes.Buffer).String())
-	testutil.Equal(t, "(Failed to convert ADF to markdown, showing raw ADF)\n", rootOpts.Stderr.(*bytes.Buffer).String())
+	testutil.RequireError(t, err)
+	testutil.Contains(t, err.Error(), "--body-format adf")
+	testutil.Equal(t, "", rootOpts.Stdout.(*bytes.Buffer).String())
+	testutil.Contains(t, rootOpts.Stderr.(*bytes.Buffer).String(), "--body-format adf")
 }
 
 func TestRunView_ExactOutput_StorageConversionFallback_Default(t *testing.T) {
@@ -306,10 +458,10 @@ func TestRunView_ExactOutput_StorageConversionFallback_Default(t *testing.T) {
 	rootOpts.SetAPIClient(api.NewClient(server.URL, "test@example.com", "token"))
 
 	err := runView(context.Background(), "12345", &viewOptions{Options: rootOpts})
-	testutil.RequireNoError(t, err)
-
-	testutil.Equal(t, "Title: Broken Storage Page\nID: 12345\nSpace: TEST (ID: 98765)\nVersion: 7\n\n<p>Fallback HTML</p>\n", rootOpts.Stdout.(*bytes.Buffer).String())
-	testutil.Equal(t, "(Failed to convert to markdown, showing raw HTML)\n", rootOpts.Stderr.(*bytes.Buffer).String())
+	testutil.RequireError(t, err)
+	testutil.Contains(t, err.Error(), "--body-format xhtml")
+	testutil.Equal(t, "", rootOpts.Stdout.(*bytes.Buffer).String())
+	testutil.Contains(t, rootOpts.Stderr.(*bytes.Buffer).String(), "--body-format xhtml")
 }
 
 func TestRunView_RawFormat(t *testing.T) {
@@ -331,8 +483,8 @@ func TestRunView_RawFormat(t *testing.T) {
 	rootOpts.SetAPIClient(client)
 
 	opts := &viewOptions{
-		Options: rootOpts,
-		raw:     true,
+		Options:    rootOpts,
+		bodyFormat: bodyFormatXHTML,
 	}
 
 	err := runView(context.Background(), "12345", opts)
@@ -492,7 +644,7 @@ func TestRunView_ContentOnly_Raw(t *testing.T) {
 	opts := &viewOptions{
 		Options:     rootOpts,
 		contentOnly: true,
-		raw:         true,
+		bodyFormat:  bodyFormatXHTML,
 	}
 
 	err := runView(context.Background(), "12345", opts)
@@ -581,6 +733,19 @@ func TestRunView_ExactOutput_VersionDefault(t *testing.T) {
 	testutil.Equal(t, "", rootOpts.Stderr.(*bytes.Buffer).String())
 }
 
+func TestRunView_VersionFullMetadata(t *testing.T) {
+	t.Parallel()
+	server := mockVersionedViewServer(t, "<p>Historical</p>")
+	defer server.Close()
+
+	rootOpts := newViewTestRootOptions()
+	rootOpts.Full = true
+	rootOpts.SetAPIClient(api.NewClient(server.URL, "test@example.com", "token"))
+	err := runView(context.Background(), "12345", &viewOptions{Options: rootOpts, version: 2})
+	testutil.RequireNoError(t, err)
+	testutil.Contains(t, rootOpts.Stdout.(*bytes.Buffer).String(), "Parent ID: 456\nCreated At: 2024-02-03T04:05:06Z\nAuthor ID: author-1")
+}
+
 func TestRunView_VersionRaw(t *testing.T) {
 	t.Parallel()
 	server := mockVersionedViewServer(t, "<p>Historical Raw</p>")
@@ -590,9 +755,9 @@ func TestRunView_VersionRaw(t *testing.T) {
 	rootOpts.SetAPIClient(api.NewClient(server.URL, "test@example.com", "token"))
 
 	opts := &viewOptions{
-		Options: rootOpts,
-		version: 2,
-		raw:     true,
+		Options:    rootOpts,
+		version:    2,
+		bodyFormat: bodyFormatXHTML,
 	}
 
 	err := runView(context.Background(), "12345", opts)
@@ -633,7 +798,7 @@ func TestRunView_VersionNewerThanCurrent_PreservesVersionContext(t *testing.T) {
 	testutil.NotContains(t, err.Error(), "getting page: page version")
 }
 
-func TestRunView_VersionTruncatesByDefault(t *testing.T) {
+func TestRunView_VersionMarkdownTruncatesByDefault(t *testing.T) {
 	t.Parallel()
 	server := mockVersionedViewServer(t, "<p>"+strings.Repeat("a", maxViewChars+10)+"</p>")
 	defer server.Close()
@@ -644,12 +809,12 @@ func TestRunView_VersionTruncatesByDefault(t *testing.T) {
 	opts := &viewOptions{
 		Options: rootOpts,
 		version: 2,
-		raw:     true,
 	}
 
 	err := runView(context.Background(), "12345", opts)
 	testutil.RequireNoError(t, err)
-	testutil.Contains(t, rootOpts.Stdout.(*bytes.Buffer).String(), "truncated at")
+	stdout := rootOpts.Stdout.(*bytes.Buffer).String()
+	testutil.Contains(t, stdout, "truncated at")
 }
 
 func TestRunView_VersionNoTruncate(t *testing.T) {
@@ -663,7 +828,7 @@ func TestRunView_VersionNoTruncate(t *testing.T) {
 	opts := &viewOptions{
 		Options:    rootOpts,
 		version:    2,
-		raw:        true,
+		bodyFormat: bodyFormatXHTML,
 		noTruncate: true,
 	}
 
@@ -864,7 +1029,7 @@ func TestTruncateContent(t *testing.T) {
 		testutil.True(t, truncated)
 	})
 
-	t.Run("--full bypasses truncation", func(t *testing.T) {
+	t.Run("--no-truncate bypasses truncation", func(t *testing.T) {
 		t.Parallel()
 		long := strings.Repeat("x", maxViewChars+100)
 		result, truncated := pageview.TruncateContent(long, pageview.Options{NoTruncate: true})
@@ -985,7 +1150,7 @@ func TestRunView_ADFPage_RawFormat(t *testing.T) {
 	rootOpts := newViewTestRootOptions()
 	client := api.NewClient(server.URL, "test@example.com", "token")
 	rootOpts.SetAPIClient(client)
-	opts := &viewOptions{Options: rootOpts, raw: true}
+	opts := &viewOptions{Options: rootOpts, bodyFormat: bodyFormatADF}
 
 	err := runView(context.Background(), "12345", opts)
 	testutil.RequireNoError(t, err)
@@ -1090,6 +1255,9 @@ func mockVersionedViewServer(t *testing.T, storage string) *httptest.Server {
 			_, _ = w.Write([]byte(`{
 				"id": "12345",
 				"title": "Versioned Page",
+				"parentId": "456",
+				"authorId": "author-1",
+				"createdAt": "2024-02-03T04:05:06Z",
 				"version": {"number": 3}
 			}`))
 		case r.URL.Path == "/api/v2/pages/12345/versions" && r.URL.Query().Get("body-format") == "" && r.URL.Query().Get("cursor") == "":
