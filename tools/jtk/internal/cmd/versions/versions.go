@@ -26,7 +26,7 @@ func newGetCmd(opts *root.Options) *cobra.Command {
 	cmd := &cobra.Command{
 		Use: "get <version-id>", Short: "Get release metadata and related issue counts",
 		Long:    "Read a Jira version by its numeric ID, including its project, release state, and fixed/affected/custom-field issue counts. A not-found response can mean the version is absent or inaccessible to the connected account.",
-		Example: "  jtk versions get 10000\n  jtk versions get 10000 --fields NAME,PROJECT_ID,FIXED_ISSUES\n  jtk versions get 10000 --extended\n  jtk versions get 10000 --id",
+		Example: "  jtk versions get 10000\n  jtk versions get 10000 --fields NAME,PROJECT_ID,FIXED_ISSUES\n  jtk versions get 10000 --fields NAME,URL\n  jtk versions get 10000 --id",
 		Args:    cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			return runGet(cmd.Context(), opts, args[0], fieldsFlag)
@@ -48,7 +48,7 @@ func runGet(ctx context.Context, opts *root.Options, id, fieldsFlag string) erro
 		}
 		return jtkpresent.EmitIDs(opts, []string{version.ID})
 	}
-	selected, projected, err := projection.Resolve(ctx, jtkpresent.VersionDetailSpec, opts.IsExtended(), fieldsFlag, noFieldFetch, "versions get")
+	selected, projected, err := projection.Resolve(ctx, jtkpresent.VersionDetailSpec, fieldsFlag, noFieldFetch, "versions get")
 	if err != nil {
 		return err
 	}
@@ -62,11 +62,11 @@ func runGet(ctx context.Context, opts *root.Options, id, fieldsFlag string) erro
 	}
 	presenter := jtkpresent.VersionPresenter{}
 	if projected {
-		model := presenter.PresentDetailProjection(version, counts, opts.IsFullText() || opts.IsExtended())
+		model := presenter.PresentDetailProjection(version, counts, opts.IsFullText())
 		projection.ApplyToDetailInModel(model, selected)
 		return jtkpresent.Emit(opts, model)
 	}
-	return jtkpresent.Emit(opts, presenter.PresentDetail(version, counts, opts.IsExtended(), opts.IsFullText()))
+	return jtkpresent.Emit(opts, presenter.PresentDetail(version, counts, opts.IsFullText()))
 }
 
 func noFieldFetch(context.Context) ([]api.Field, error) {

@@ -2,8 +2,6 @@
 
 This document catalogs the manual integration test suite for `cfl`. These tests verify real-world behavior against a live Confluence instance and catch edge cases that are difficult to cover with unit tests.
 
-> **#392 update:** Rows that exercise `-o json` / `--output json` on resource commands are obsolete — the resource JSON surface has been removed. They now error at the root with `invalid output format: "json" (valid formats: table, plain)`. Skip those rows. The surviving JSON surface is `cfl set-credential --json` (control-plane envelope per cli-common §1.5.2); test that one normally.
-
 ## Auth Methods
 
 cfl supports two authentication methods. The full integration test suite should be run with both:
@@ -63,7 +61,6 @@ All cfl commands should work with both auth methods (no scope limitations for Co
 |-----------|---------|-----------------|
 | List pages in space | `cfl page list --space confluence` | Shows table of pages with ID, title, status, version |
 | List with limit | `cfl page list --space confluence --limit 5` | Shows only 5 pages with "showing first N results" message |
-| ~~JSON output~~ (#392 removed) | `cfl page list --space confluence --output json` | Errors: invalid output format |
 | Plain output | `cfl page list --space confluence --output plain` | Tab-separated values |
 | List trashed pages | `cfl page list --space confluence --status trashed` | Shows deleted pages |
 | List archived pages | `cfl page list --space confluence --status archived` | Shows archived pages |
@@ -74,14 +71,13 @@ All cfl commands should work with both auth methods (no scope limitations for Co
 | Test Case | Command | Expected Result |
 |-----------|---------|-----------------|
 | View page content | `cfl page view <page-id>` | Shows title, ID, version, and markdown content |
-| View raw HTML | `cfl page view <page-id> --raw` | Shows Confluence storage format (XHTML) |
-| ~~JSON output~~ (#392 removed) | `cfl page view <page-id> --output json` | Errors: invalid output format |
+| View exact XHTML | `cfl page view <page-id> --body-format xhtml` | Shows exact Confluence storage XHTML |
+| View exact ADF | `cfl page view <page-id> --body-format adf` | Shows exact ADF JSON |
 | Non-existent page | `cfl page view 99999999999` | Error: 404 not found |
 | View content only | `cfl page view <id> --content-only` | Markdown only, no Title/ID/Version headers |
-| Content only with raw | `cfl page view <id> --content-only --raw` | XHTML only, no headers |
+| Content only with XHTML | `cfl page view <id> --content-only --body-format xhtml` | XHTML only, no headers |
 | Content only with macros | `cfl page view <id> --content-only --show-macros` | Markdown with [TOC] etc., no headers |
 | Roundtrip macros (content-only) | `cfl page view <id> --show-macros --content-only \| cfl page edit <id> --legacy` | Macros preserved |
-| ~~Content only JSON error~~ (#392 removed; -o json itself errors before --content-only checks) | `cfl page view <id> --content-only -o json` | Errors: invalid output format |
 | Content only web error | `cfl page view <id> --content-only --web` | Error: incompatible flags |
 
 ### page create
@@ -91,7 +87,7 @@ All cfl commands should work with both auth methods (no scope limitations for Co
 | Create from stdin | `echo "# Test" \| cfl page create -s confluence -t "Test Page"` | Page created, shows ID and URL |
 | Create from file | `cfl page create -s confluence -t "Test" --file content.md` | Page created from file content |
 | Create child page | `cfl page create -s confluence -t "Child" --parent <id>` | Page created with parentId set |
-| Create with XHTML (legacy) | `echo "<p>Test</p>" \| cfl page create -s confluence -t "Test" --no-markdown --legacy` | Page created without markdown conversion |
+| Create with XHTML | `echo "<p>Test</p>" \| cfl page create -s confluence -t "Test" --body-format xhtml` | Exact storage XHTML sent |
 | Missing title | `cfl page create -s confluence` | Error: title required |
 | Missing space | `cfl page create -t "Test"` | Error: space required |
 | Duplicate title | Create same title twice | Error: "page already exists with same TITLE" |
@@ -107,9 +103,9 @@ All cfl commands should work with both auth methods (no scope limitations for Co
 | Test Case | Command | Expected Result |
 |-----------|---------|-----------------|
 | Edit from file | `cfl page edit <id> --file updated.md` | Page updated, version incremented |
-| Edit with --no-markdown (legacy) | `cfl page edit <id> --file content.html --no-markdown --legacy` | Raw XHTML preserved |
-| Edit page with tables (markdown mode) | Edit without --no-markdown | See "Confluence UI-Created Content" section |
-| Edit page with code blocks (UI-created) | Edit without --no-markdown | See "Confluence UI-Created Content" section |
+| Edit with XHTML | `cfl page edit <id> --file content.xhtml --body-format xhtml` | Exact XHTML preserved |
+| Edit page with tables (markdown mode) | Edit with omitted/default body format | See "Confluence UI-Created Content" section |
+| Edit page with code blocks (UI-created) | Edit with omitted/default body format | See "Confluence UI-Created Content" section |
 | Non-existent page | `cfl page edit 99999999999` | Error: 404 not found |
 | Edit (cloud editor) | `cfl page edit <id> --file updated.md` | Page stays in cloud editor format |
 | Edit (legacy editor) | `cfl page edit <id> --file updated.md --legacy` | Page uses legacy storage format |
@@ -146,6 +142,38 @@ All cfl commands should work with both auth methods (no scope limitations for Co
 
 ---
 
+### page export
+
+Confluence Cloud publishes no REST endpoint for PDF export, so this command
+drives the same undocumented flow the Confluence UI uses: an action that starts
+a server-side render, a progress endpoint, and a download. Atlassian has moved
+the progress endpoint before without notice, so these cases are the tripwire for
+that happening again, and they are worth re-running after any Confluence Cloud
+change that breaks export in the browser.
+
+| Test Case | Command | Expected Result |
+|-----------|---------|-----------------|
+| Default filename | `cfl page export <id>` | Writes `<page title>.pdf`; `Exported:` and `Size:` on stdout |
+| File is a real PDF | `file '<page title>.pdf'` | Reports a PDF document, not HTML |
+| Progress is visible | `cfl page export <id> -O out.pdf` | `Exporting: N% complete` on stderr while it renders |
+| Stdout is clean | `cfl page export <id> -O out.pdf 2>/dev/null` | Only the `Exported:`/`Size:` block, no progress lines |
+| Custom output path | `cfl page export <id> -O handoff.pdf` | Writes `handoff.pdf` |
+| Existing file refused | `cfl page export <id> -O handoff.pdf` again | Error: file already exists, suggests `--force` |
+| Overwrite | `cfl page export <id> -O handoff.pdf --force` | File replaced |
+| Invalid format | `cfl page export <id> --format docx` | Error: invalid export format, valid formats: pdf |
+| Invalid timeout | `cfl page export <id> --timeout 0` | Error: invalid `--timeout`, must be greater than zero |
+| Non-existent page | `cfl page export 99999999999` | Error: `getting page: resource not found` |
+| Non-existent page, explicit path | `cfl page export 99999999999 -O missing.pdf` | Error: `starting export of page 99999999999: resource not found`; no `missing.pdf` written |
+| Title needing sanitizing | Export a page whose title contains `/` or `:` | Writes one file in the working directory, separators replaced |
+| Large page | `cfl page export <large-id> --timeout 10m` | Completes, or fails naming `--timeout` rather than hanging |
+
+**Bearer auth is unverified for this command.** The export is driven through a
+Confluence web action rather than a REST endpoint, and whether the
+`api.atlassian.com` gateway proxies that action has not been established. Run
+the default-filename case under bearer auth and record the result here.
+
+---
+
 ## Attachment Operations
 
 ### attachment list
@@ -154,7 +182,6 @@ All cfl commands should work with both auth methods (no scope limitations for Co
 |-----------|---------|-----------------|
 | List attachments | `cfl attachment list --page <id>` | Table of attachments with ID, title, type, size |
 | No attachments | List on page with none | "No attachments found" |
-| ~~JSON output~~ (#392 removed) | `cfl attachment list --page <id> --output json` | Errors: invalid output format |
 | List unused attachments | `cfl attachment list --page <id> --unused` | Only attachments not referenced in page content |
 | No unused attachments | `--unused` on page using all attachments | "No unused attachments found" |
 
@@ -198,7 +225,6 @@ All cfl commands should work with both auth methods (no scope limitations for Co
 | Test Case | Command | Expected Result |
 |-----------|---------|-----------------|
 | List all spaces | `cfl space list` | Table of spaces with key, name, type |
-| ~~JSON output~~ (#392 removed) | `cfl space list --output json` | Errors: invalid output format |
 | Limit results | `cfl space list --limit 5` | Shows first 5 spaces |
 
 ### space view
@@ -206,7 +232,6 @@ All cfl commands should work with both auth methods (no scope limitations for Co
 | Test Case | Command | Expected Result |
 |-----------|---------|-----------------|
 | View space by key | `cfl space view confluence` | Key-value pairs: KEY, NAME, ID, TYPE, STATUS, DESCRIPTION |
-| ~~JSON output~~ (#392 removed) | `cfl space view confluence -o json` | Errors: invalid output format |
 | Non-existent space | `cfl space view NONEXISTENT` | Error: Space with key 'NONEXISTENT' not found |
 | View personal space | `cfl space view ~accountid` | Shows personal space details (if accessible) |
 | Alias: get | `cfl space get confluence` | Same output as `space view` |
@@ -216,7 +241,6 @@ All cfl commands should work with both auth methods (no scope limitations for Co
 | Test Case | Command | Expected Result |
 |-----------|---------|-----------------|
 | Create global space | `cfl space create --key INTTEST --name "[Test] Integration" --description "Test space"` | Space created, shows KEY, NAME, URL |
-| ~~Create with JSON output~~ (#392 removed) | `cfl space create --key INTTEST2 --name "[Test] Int2" -o json` | Errors: invalid output format |
 | Missing key flag | `cfl space create --name "Test"` | Error: required flag(s) "key" not set |
 | Missing name flag | `cfl space create --key TST` | Error: required flag(s) "name" not set |
 | Duplicate key | `cfl space create --key INTTEST --name "Duplicate"` (after creating INTTEST) | Error: API rejects duplicate key |
@@ -228,7 +252,6 @@ All cfl commands should work with both auth methods (no scope limitations for Co
 | Update name | `cfl space update INTTEST --name "[Test] Updated Name"` | Shows updated key and name |
 | Update description | `cfl space update INTTEST --description "Updated description"` | Shows updated key and name |
 | Update both | `cfl space update INTTEST --name "[Test] Both" --description "Both updated"` | Both name and description changed |
-| ~~JSON output~~ (#392 removed) | `cfl space update INTTEST --name "[Test] JSON" -o json` | Errors: invalid output format |
 | No flags provided | `cfl space update INTTEST` | Error: at least one of --name or --description required |
 | Non-existent space | `cfl space update NONEXISTENT --name "X"` | Error: not found |
 | Verify update | `cfl space view INTTEST` | Shows new name and description |
@@ -240,7 +263,6 @@ All cfl commands should work with both auth methods (no scope limitations for Co
 | Delete with confirmation | `cfl space delete INTTEST` (type "y") | Space deleted after confirmation prompt |
 | Delete cancelled | `cfl space delete INTTEST` (type "n") | "Deletion cancelled" message |
 | Delete with --force | `cfl space delete INTTEST --force` | Space deleted without confirmation |
-| ~~JSON output~~ (#392 removed) | `cfl space delete INTTEST --force -o json` | Errors: invalid output format |
 | Non-existent space | `cfl space delete NONEXISTENT --force` | Error: not found |
 
 ### Space CRUD End-to-End (sequential)
@@ -252,7 +274,7 @@ All cfl commands should work with both auth methods (no scope limitations for Co
 | 3. Update name | `cfl space update INTTEST --name "[Test] Updated"` | Name updated |
 | 4. Verify update | `cfl space view INTTEST` | Shows new name |
 | 5. Update desc | `cfl space update INTTEST --description "New description"` | Description updated |
-| 6. List includes it | `cfl space list \| grep INTTEST` | Space appears in list (was `-o json \| jq` pre-#392) |
+| 6. List includes it | `cfl space list \| grep INTTEST` | Space appears in list |
 | 7. Delete | `cfl space delete INTTEST --force` | "Deleted space INTTEST" |
 | 8. Verify gone | `cfl space view INTTEST` | Error: not found |
 
@@ -271,7 +293,6 @@ All cfl commands should work with both auth methods (no scope limitations for Co
 | Search by label | `cfl search --label test-label` | Content with specified label |
 | Combined filters | `cfl search "deploy" --space DEV --type page` | Filtered results |
 | Raw CQL | `cfl search --cql "type=page AND space=DEV"` | CQL executed directly |
-| ~~JSON output~~ (#392 removed) | `cfl search "test" -o json` | Errors: invalid output format |
 | Plain output | `cfl search "test" -o plain` | Tab-separated values |
 | Limit results | `cfl search "test" --limit 5` | Max 5 results |
 | No results | `cfl search "xyznonexistent123"` | "No results found" message |
@@ -466,9 +487,9 @@ curl -s -u "$EMAIL:$TOKEN" "$URL/api/v2/pages/<page-id>?body-format=atlas_doc_fo
 | CE-02 | stdin | --legacy | storage | `body.storage` present |
 | CE-03 | file.md | (none) | ADF | No "Legacy editor" badge |
 | CE-04 | file.md | --legacy | storage | Shows "Legacy editor" badge |
-| CE-05 | file.html | --legacy | storage | Raw HTML passed through |
-| CE-06 | stdin | --no-markdown | ADF | Raw content passed through |
-| CE-07 | stdin | --no-markdown --legacy | storage | Raw XHTML passed through |
+| CE-05 | file.xhtml | --body-format xhtml | storage | Exact XHTML passed through |
+| CE-06 | stdin | --body-format adf | ADF | Valid JSON passed through exactly |
+| CE-07 | stdin | --body-format xhtml | storage | Exact XHTML passed through |
 
 ### Round-Trip Tests
 
@@ -532,8 +553,7 @@ Copies in the TEST space (originals from INT, CUS, PROD, PLAYBOOK):
 | Test Case | Command | Expected Result |
 |-----------|---------|-----------------|
 | View ADF page (default) | `cfl page view <adf-id>` | Shows markdown content (not "(No content)") |
-| View ADF page (raw) | `cfl page view <adf-id> --raw` | Shows raw XHTML (or ADF JSON if storage was empty) |
-| ~~View ADF page (JSON)~~ (#392 removed) | `cfl page view <adf-id> -o json` | Errors: invalid output format |
+| View ADF page (ADF) | `cfl page view <adf-id> --body-format adf` | Shows exact ADF JSON |
 | View ADF page (content-only) | `cfl page view <adf-id> --content-only` | Shows content without headers |
 | View legacy page (no regression) | `cfl page view <legacy-id>` | Shows markdown content via storage path |
 
@@ -580,7 +600,6 @@ Copies in the TEST space (originals from INT, CUS, PROD, PLAYBOOK):
 | Format | Flag | Verified With |
 |--------|------|---------------|
 | Table (default) | (none) | Visual inspection |
-| ~~JSON~~ (#392 removed) | `--output json` | errors at root |
 | Plain | `--output plain` | Tab-separated, scriptable |
 
 ---
@@ -603,7 +622,7 @@ All cfl commands work with both auth methods (no scope restrictions for Confluen
 - [ ] Create page with --legacy flag
 - [ ] Create child page
 - [ ] View page (markdown)
-- [ ] View page (raw)
+- [ ] View page (XHTML with `--body-format xhtml`)
 - [ ] View page (content-only)
 - [ ] View page (content-only with --show-macros for roundtrip)
 - [ ] Roundtrip macro page via pipe (`view --show-macros --content-only | edit --legacy`)
@@ -621,8 +640,7 @@ All cfl commands work with both auth methods (no scope restrictions for Confluen
 
 #### ADF Body Fallback (#150)
 - [ ] View ADF page with empty storage → content displayed via ADF fallback
-- [ ] View ADF page (raw) → shows ADF JSON
-- [ ] ~~View ADF page (JSON output)~~ (#392 removed)
+- [ ] View ADF page with `--body-format adf` → shows exact ADF JSON
 - [ ] Edit ADF page (title only) → ADF body preserved
 - [ ] Edit ADF page (new content) → submitted as ADF
 - [ ] View/edit legacy page → no regression (storage path used)
@@ -648,15 +666,12 @@ All cfl commands work with both auth methods (no scope restrictions for Confluen
 - [ ] Full-text search returns results
 - [ ] Space filter works
 - [ ] Type filter works
-- [ ] ~~JSON output is valid~~ (#392 removed; -o json errors at root)
 - [ ] Raw CQL works
 
 #### Space CRUD
 - [ ] View space (table output)
-- [ ] ~~View space (JSON output)~~ (#392 removed)
 - [ ] View non-existent space (expect error)
 - [ ] Create space with key, name, description
-- [ ] ~~Create space (JSON output)~~ (#392 removed)
 - [ ] Create duplicate key (expect error)
 - [ ] Update space name
 - [ ] Update space description
@@ -696,7 +711,7 @@ All cfl commands work with both auth methods (no scope restrictions for Confluen
 - [ ] Create page with --legacy flag
 - [ ] Create child page
 - [ ] View page (markdown)
-- [ ] View page (raw)
+- [ ] View page (XHTML with `--body-format xhtml`)
 - [ ] View page (content-only)
 - [ ] View page (content-only with --show-macros for roundtrip)
 - [ ] Roundtrip macro page via pipe (`view --show-macros --content-only | edit --legacy`)
@@ -714,8 +729,7 @@ All cfl commands work with both auth methods (no scope restrictions for Confluen
 
 #### ADF Body Fallback (#150)
 - [ ] View ADF page with empty storage → content displayed via ADF fallback
-- [ ] View ADF page (raw) → shows ADF JSON
-- [ ] ~~View ADF page (JSON output)~~ (#392 removed)
+- [ ] View ADF page with `--body-format adf` → shows exact ADF JSON
 - [ ] Edit ADF page (title only) → ADF body preserved
 - [ ] Edit ADF page (new content) → submitted as ADF
 - [ ] View/edit legacy page → no regression (storage path used)
@@ -741,15 +755,12 @@ All cfl commands work with both auth methods (no scope restrictions for Confluen
 - [ ] Full-text search returns results
 - [ ] Space filter works
 - [ ] Type filter works
-- [ ] ~~JSON output is valid~~ (#392 removed; -o json errors at root)
 - [ ] Raw CQL works
 
 #### Space CRUD
 - [ ] View space (table output)
-- [ ] ~~View space (JSON output)~~ (#392 removed)
 - [ ] View non-existent space (expect error)
 - [ ] Create space with key, name, description
-- [ ] ~~Create space (JSON output)~~ (#392 removed)
 - [ ] Create duplicate key (expect error)
 - [ ] Update space name
 - [ ] Update space description

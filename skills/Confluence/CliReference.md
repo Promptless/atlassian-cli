@@ -24,9 +24,8 @@ cfl config test
 
 | Flag | Description |
 |------|-------------|
-| `-o, --output FORMAT` | Output format (see SKILL.md "Output Representation and Format"): `table` (default), `json`, `plain` |
-| `--full` | Inspection-oriented representation (see SKILL.md). Not a content-truncation flag — for `page view` content truncation, use `--no-truncate`. |
-| `--raw` | Source-faithful representation (see SKILL.md). **Not a true global flag** — only registered on `page view`. |
+| `-o, --output FORMAT` | Output format (see SKILL.md "Output Representation and Format"): `table` (default), `plain` |
+| `--full` | Inspection additions on supported page/space views and list/search commands. Unsupported commands reject it. Not a content-truncation flag — use `--no-truncate` for that. |
 | `--no-color` | Disable colored output |
 | `-c, --config PATH` | Override config file location (default: `~/.config/cfl/config.yml`) |
 
@@ -42,12 +41,13 @@ cfl [resource] [action] [ID] [flags]
 |---------|-------------|
 | `cfl page list --space KEY` | List pages in space |
 | `cfl page view PAGE_ID` | View page content as markdown (truncated at 5000 chars by default) |
+| `cfl page view PAGE_ID --full` | Add parent ID, creation time, and author ID metadata |
 | `cfl page view PAGE_ID --no-truncate` | View full content without truncation |
 | `cfl page view PAGE_ID --content-only` | Output content only (no metadata headers); implies `--no-truncate` |
-| `cfl page view PAGE_ID --raw` | View raw Confluence storage format (XHTML) instead of markdown |
-| `cfl page view PAGE_ID --show-macros` | Show macro placeholders (e.g. `[TOC]`) instead of stripping them |
+| `cfl page view PAGE_ID --body-format xhtml` | View exact Confluence storage XHTML |
+| `cfl page view PAGE_ID --body-format adf` | View exact ADF JSON |
+| `cfl page view PAGE_ID --show-macros` | Show macro placeholders (e.g. `[TOC]`) instead of stripping them (Markdown-only; rejected with `--body-format adf|xhtml`) |
 | `cfl page view PAGE_ID --web` | Open page in browser |
-| `cfl page view PAGE_ID -o json` | Full JSON output (body always included in full) |
 | `cfl page create --space KEY --title "TEXT"` | Create page (opens editor) |
 | `cfl page create --space KEY --title "TEXT" --file content.md` | Create from file |
 | `cfl page create --space KEY --title "TEXT" --parent PAGE_ID` | Create as child page |
@@ -61,6 +61,23 @@ cfl [resource] [action] [ID] [flags]
 | `cfl page copy PAGE_ID --title "Copy" --no-labels` | Copy without labels |
 | `cfl page delete PAGE_ID` | Delete page (with confirmation) |
 | `cfl page delete PAGE_ID --force` | Delete without confirmation |
+| `cfl page export PAGE_ID` | Export page as PDF (filename from the page title) |
+| `cfl page export PAGE_ID -O handoff.pdf` | Export to a specific file |
+| `cfl page export PAGE_ID --force` | Overwrite existing file without warning |
+| `cfl page export PAGE_ID --timeout 10m` | Allow longer for a large page to render |
+
+### Page Export Flags
+
+| Flag | Short | Default | Description |
+|------|-------|---------|-------------|
+| `--format` | | `pdf` | Export format; `pdf` is the only value |
+| `--output-file` | `-O` | (from page title) | Output file path |
+| `--force` | `-f` | `false` | Overwrite existing file without warning |
+| `--timeout` | | `5m` | How long to wait for Confluence to render |
+
+Confluence renders the document server-side, so the command starts an export
+task, polls it, and downloads the result once it finishes. Progress is written
+to stderr; stdout carries only the success block.
 
 ### Create/Edit Flags
 
@@ -70,20 +87,21 @@ cfl [resource] [action] [ID] [flags]
 | `--title "TEXT"` / `-t` | Page title (required for create) |
 | `--file PATH` / `-f` | Read content from file |
 | `--parent PAGE_ID` / `-p` | Parent page ID |
-| `--legacy` | Use legacy editor format instead of cloud (ADF) |
-| `--no-markdown` | Disable markdown conversion (use raw XHTML) |
-| `--storage` | Input is Confluence storage format (XHTML); sent via storage representation API regardless of the page's editor type |
+| `--body-format markdown\|adf\|xhtml` | Input/editor representation; defaults to Markdown |
+| `--legacy` | Convert Markdown to storage XHTML instead of ADF; invalid with ADF/XHTML input |
 | `--editor` | Open interactive editor |
 
 ### Page View Flags
 
 | Flag | Description |
 |------|-------------|
-| `--no-truncate` | Show full content without truncation |
+| `--no-truncate` | Show full Markdown content without truncation; exact ADF/XHTML are always complete |
 | `--content-only` | Output only page content (no metadata headers); implies `--no-truncate` |
-| `--raw` | Raw Confluence storage format (XHTML) |
-| `--show-macros` | Show macro placeholders (e.g. `[TOC]`) instead of stripping them |
+| `--body-format markdown\|adf\|xhtml` | Body representation; ADF and XHTML are emitted exactly and never truncated |
+| `--show-macros` | Show macro placeholders (e.g. `[TOC]`) instead of stripping them. Markdown-only — rejected with `--body-format adf|xhtml` |
 | `-w, --web` | Open in browser |
+
+`--full` composes with `--body-format` and is incompatible with `--content-only` and `--web`.
 
 ### Page List Flags
 
@@ -102,11 +120,11 @@ cfl page view 12345 --content-only | cfl page edit 12345 --legacy
 ```
 
 Storage-format round-trip (lossless — preserves macros and all formatting):
-- Fetch the page with `-o json` (the `content` field holds the raw storage XHTML)
+- Fetch with `cfl page view PAGE_ID --body-format xhtml --content-only`
 - Modify the XHTML
-- Send the modified XHTML back: `cfl page edit PAGE_ID --storage` (reads from stdin, or pass via `--file`)
+- Send it back with `cfl page edit PAGE_ID --body-format xhtml` (stdin or `--file`)
 
-See ViewPage.md for the JSON output structure and ManagePage.md for a full walkthrough.
+See ManagePage.md for a full walkthrough.
 
 Create from stdin:
 ```bash
@@ -117,25 +135,26 @@ echo "# Hello World" | cfl page create -s DEV -t "My Page"
 
 | Command | Description |
 |---------|-------------|
-| `cfl search "query"` | Full-text search |
+| `cfl search "query"` | Global full-text search |
 | `cfl search "query" --space KEY` | Search within space |
 | `cfl search "query" --type page` | Search pages only |
 | `cfl search --label TAG` | Filter by label |
 | `cfl search --title "TEXT"` | Filter by title |
 | `cfl search --cql "CQL_QUERY"` | Raw CQL query |
 
-**Note:** When `--cql` is provided, it takes precedence over the positional `[query]` argument. Don't combine them.
+**Scope:** Search is global unless `--space` is explicit; configured `default_space` is not used.
+Raw `--cql` cannot be combined with the positional query or any builder flag.
 
 ### Search Flags
 
 | Flag | Description |
 |------|-------------|
-| `--space KEY` / `-s` | Filter by space key |
+| `--space KEY` / `-s` | Explicitly filter by space key |
 | `--type TYPE` / `-t` | Content type: `page`, `blogpost`, `attachment`, `comment` |
 | `--label TAG` | Filter by label |
 | `--title "TEXT"` | Filter by title (contains) |
-| `--cql "QUERY"` | Raw CQL query (advanced). Takes precedence over positional query. |
-| `--limit N` / `-l` | Max results (default 25) |
+| `--cql "QUERY"` | Raw CQL query; mutually exclusive with query, space, type, title, and label inputs |
+| `--limit N` / `-l` | Max results, greater than zero (default 25) |
 
 ### Common CQL Patterns
 
@@ -188,7 +207,7 @@ echo "# Hello World" | cfl page create -s DEV -t "My Page"
 | Command | Description |
 |---------|-------------|
 | `cfl attachment list --page PAGE_ID` | List attachments on page |
-| `cfl attachment list --page PAGE_ID --limit 50` | List with custom limit (default 25) |
+| `cfl attachment list --page PAGE_ID --limit 50` | List with positive custom limit (default 25) |
 | `cfl attachment list --page PAGE_ID --unused` | List orphaned attachments (not referenced in page content) |
 | `cfl attachment upload --page PAGE_ID --file PATH` | Upload attachment |
 | `cfl attachment upload --page PAGE_ID --file PATH -m "comment"` | Upload with comment |
@@ -201,7 +220,6 @@ echo "# Hello World" | cfl page create -s DEV -t "My Page"
 ## Output
 
 - Default representation: `agent`; default format: `table`. See SKILL.md "Output Representation and Format" for the full model.
-- Use `-o json` for machine-readable output (useful for scripting — e.g. extracting IDs from search results or storage-format body from a page)
-- Use `-o plain` for plain text
+- Use `-o plain` (TSV) for machine-readable output; JSON output was removed — parse the stable plain/table columns, or use `--body-format adf|xhtml` for exact page body representations
 - Use `--no-color` to disable colored output
 - Data goes to stdout (pipeable)

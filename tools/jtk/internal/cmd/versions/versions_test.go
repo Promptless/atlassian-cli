@@ -29,7 +29,7 @@ func TestRunGet(t *testing.T) {
 	t.Parallel()
 	for _, tt := range []struct {
 		name, fields, wantOutput string
-		idOnly, extended         bool
+		idOnly                   bool
 		countStatus              int
 		wantErr                  bool
 		wantPaths                []string
@@ -42,13 +42,18 @@ func TestRunGet(t *testing.T) {
 			wantPaths:   []string{"/rest/api/3/version/41699", "/rest/api/3/version/41699/relatedIssueCounts"},
 		},
 		{
-			name: "identifier ignores projection and counts", fields: "NOT_A_FIELD", idOnly: true, extended: true,
+			name: "identifier ignores projection and counts", fields: "NOT_A_FIELD", idOnly: true,
 			wantOutput: "41699\n", countStatus: http.StatusForbidden,
 			wantPaths: []string{"/rest/api/3/version/41699"},
 		},
 		{
 			name: "field projection", fields: "NAME,PROJECT_ID,FIXED_ISSUES",
 			wantOutput: "ID: 41699\nNAME: Release 1\nPROJECT_ID: 10001\nFIXED_ISSUES: 0\n", countStatus: http.StatusOK,
+			wantPaths: []string{"/rest/api/3/version/41699", "/rest/api/3/version/41699/relatedIssueCounts"},
+		},
+		{
+			name: "optional URL field", fields: "URL",
+			wantOutput: "ID: 41699\nURL: https://example.atlassian.net/rest/api/3/version/41699\n", countStatus: http.StatusOK,
 			wantPaths: []string{"/rest/api/3/version/41699", "/rest/api/3/version/41699/relatedIssueCounts"},
 		},
 		{
@@ -66,7 +71,7 @@ func TestRunGet(t *testing.T) {
 				paths = append(paths, r.URL.Path)
 				switch r.URL.Path {
 				case "/rest/api/3/version/41699":
-					_, _ = w.Write([]byte(`{"id":"41699","name":"Release 1","projectId":10001,"released":true,"releaseDate":"2026-10-22"}`))
+					_, _ = w.Write([]byte(`{"id":"41699","name":"Release 1","projectId":10001,"released":true,"releaseDate":"2026-10-22","self":"https://example.atlassian.net/rest/api/3/version/41699"}`))
 				case "/rest/api/3/version/41699/relatedIssueCounts":
 					w.WriteHeader(tt.countStatus)
 					if tt.countStatus == http.StatusOK {
@@ -81,7 +86,7 @@ func TestRunGet(t *testing.T) {
 			client, err := api.New(api.ClientConfig{URL: server.URL, Email: "test@example.com", APIToken: "test-token"})
 			testutil.RequireNoError(t, err)
 			var stdout, stderr bytes.Buffer
-			opts := &root.Options{NoColor: true, IDOnly: tt.idOnly, Extended: tt.extended, Stdout: &stdout, Stderr: &stderr}
+			opts := &root.Options{NoColor: true, IDOnly: tt.idOnly, Stdout: &stdout, Stderr: &stderr}
 			opts.SetAPIClient(client)
 			err = runGet(context.Background(), opts, "41699", tt.fields)
 			if tt.wantErr {

@@ -8,6 +8,7 @@ A command-line interface for Atlassian Confluence Cloud, inspired by [jira-cli](
 - **Markdown-first**: Write and view pages in markdown, auto-converted to/from Confluence format
 - List and browse spaces
 - Create, view, edit, copy, and delete pages
+- Export a page to PDF
 - Inspect page history and view specific page versions
 - **Search content** using CQL (Confluence Query Language)
 - Upload, download, list, and delete attachments
@@ -123,13 +124,18 @@ sudo rpm -i cfl-VERSION.x86_64.rpm
 
 ### From Source
 
-**Go install**
+**Build from a clone**
 
 ```bash
-go install github.com/open-cli-collective/confluence-cli/cmd/cfl@latest
+git clone https://github.com/open-cli-collective/atlassian-cli.git
+cd atlassian-cli
+make build-cfl
+./bin/cfl --version
 ```
 
-Requires Go 1.24 or later.
+The binary is written to `bin/cfl`; invoke it as `./bin/cfl` or copy it somewhere on your `PATH` (e.g. `install bin/cfl /usr/local/bin/`).
+
+Requires Go 1.26 or later. (`go install` of the old `confluence-cli` module path installs a stale pre-monorepo binary; use Homebrew or a clone instead.)
 
 ## Quick Start
 
@@ -186,6 +192,7 @@ These flags are available on all commands:
 | `--config` | `-c` | `~/.config/cfl/config.yml` | Path to config file |
 | `--output` | `-o` | `table` | Output format: `table`, `plain` |
 | `--no-color` | | `false` | Disable colored output |
+| `--full` | | `false` | Inspection-oriented output; supported only by `page list`, `page view`, `space list`, `space view`, `attachment list`, and `search` (rejected elsewhere) |
 | `--help` | `-h` | | Show help for command |
 | `--version` | `-v` | | Show version (root command only) |
 
@@ -286,7 +293,9 @@ View a Confluence page. **Content is displayed as markdown by default.**
 
 ```bash
 cfl page view 12345
-cfl page view 12345 --raw
+cfl page view 12345 --full                    # Add parent/creation/author metadata
+cfl page view 12345 --body-format xhtml
+cfl page view 12345 --body-format adf
 cfl page view 12345 --version 7
 cfl page view 12345 --web
 cfl page view 12345 --content-only             # Output only content (no headers)
@@ -295,12 +304,14 @@ cfl page view 12345 --show-macros --content-only | cfl page edit 12345 --legacy 
 
 | Flag | Short | Default | Description |
 |------|-------|---------|-------------|
-| `--raw` | | `false` | Show raw Confluence format instead of markdown (XHTML storage format, or ADF JSON if storage is empty) |
+| `--body-format` | | `markdown` | Body representation: `markdown`, exact `adf` JSON, or exact storage `xhtml` (exact formats are never truncated) |
 | `--web` | `-w` | `false` | Open page in browser instead of displaying |
 | `--version` | | `0` | View a specific page version |
-| `--no-truncate` | | `false` | Show full content without truncation |
+| `--no-truncate` | | `false` | Show full Markdown content without truncation |
 | `--show-macros` | | `false` | Show Confluence macro placeholders (e.g., `[TOC]`) instead of stripping them |
 | `--content-only` | | `false` | Output only page content (no Title/ID/Version headers); implies `--no-truncate` |
+
+`--full` composes with every body format and is incompatible with `--content-only` and `--web`.
 
 **Arguments:**
 - `<page-id>` - The page ID (**required**)
@@ -340,7 +351,9 @@ Content can be provided via:
 - Standard input (pipe content)
 - Interactive editor (default)
 
-**Markdown is the default format.** Content is automatically converted to Confluence storage format.
+**Markdown is the default format.** It is converted to ADF, or to storage XHTML with `--legacy`.
+
+**Writes are read back.** With `--body-format adf` or `xhtml` the page is fetched again after a write and the stored body compared against what was sent, because Confluence can store something other than what it was given — it drops `__confluenceMetadata` from link marks, for example. Losing content is an error and exits non-zero; attributes the server normalizes away are reported on stderr and tolerated. Markdown is converted before sending, so there is nothing to compare it against and the check is skipped. Use `--no-verify` to skip the extra read.
 
 ```bash
 # Open markdown editor
@@ -352,14 +365,11 @@ cfl page create -s DEV -t "My Page" --file content.md
 # Create from markdown stdin
 echo "# Hello World" | cfl page create -s DEV -t "My Page"
 
-# Create from XHTML file (auto-detected by extension)
-cfl page create -s DEV -t "My Page" --file content.html
+# Create from exact ADF JSON
+cfl page create -s DEV -t "My Page" --file content.json --body-format adf
 
-# Create from XHTML stdin (disable markdown conversion)
-echo "<p>Hello</p>" | cfl page create -s DEV -t "My Page" --no-markdown
-
-# Create from storage format XHTML (sent via storage representation API)
-echo "<p>Hello</p>" | cfl page create -s DEV -t "My Page" --storage
+# Create from exact storage XHTML
+echo "<p>Hello</p>" | cfl page create -s DEV -t "My Page" --body-format xhtml
 
 # Create as child of another page
 cfl page create -s DEV -t "Child Page" --parent 12345
@@ -375,14 +385,11 @@ cfl page create -s DEV -t "Legacy Page" --file content.md --legacy
 | `--parent` | `-p` | | Parent page ID (for nested pages) |
 | `--file` | `-f` | | Read content from file |
 | `--editor` | | `false` | Force open in $EDITOR |
-| `--no-markdown` | | `false` | Disable markdown conversion (use raw XHTML) |
-| `--storage` | | `false` | Input is Confluence storage format (XHTML); sends via storage representation API |
-| `--legacy` | | `false` | Use legacy storage format instead of cloud editor (ADF) |
+| `--body-format` | | `markdown` | Input format: `markdown`, exact `adf` JSON, or exact storage `xhtml` |
+| `--legacy` | | `false` | Convert Markdown to storage XHTML instead of ADF; invalid with `adf` or `xhtml` |
+| `--no-verify` | | `false` | Skip reading the page back after writing to confirm what Confluence stored (`adf`/`xhtml` only) |
 
-**Format detection:**
-- `.md`, `.markdown` files → markdown (converted to XHTML)
-- `.html`, `.xhtml`, `.htm` files → XHTML (used as-is)
-- stdin, editor → markdown by default (use `--no-markdown` for XHTML)
+The selected format applies equally to files, stdin, and editor input; file extensions do not override it.
 
 ---
 
@@ -395,7 +402,11 @@ Content can be provided via:
 - Standard input (pipe content)
 - Interactive editor (default, opens with existing content)
 
-**Markdown is the default format.** Content is automatically converted to Confluence storage format.
+**Markdown is the default format.** It is converted to ADF, or to storage XHTML with `--legacy`.
+
+**ADF is lossy.** Confluence's ADF representation does not carry emphasis wrapping an inline code span, nor internal `<ac:link>` elements. Reading a page as ADF and writing it back therefore destroys content you never touched, and you cannot see it — your copy is already missing it. `cfl` refuses such a write and names what would go; use `--body-format xhtml` for those pages, or `--allow-lossy` to proceed anyway.
+
+**Writes are read back.** With `--body-format adf` or `xhtml` the page is fetched again after a write and the stored body compared against what was sent, because Confluence can store something other than what it was given — it drops `__confluenceMetadata` from link marks, for example. Losing content is an error and exits non-zero; attributes the server normalizes away are reported on stderr and tolerated. Markdown is converted before sending, so there is nothing to compare it against and the check is skipped. Use `--no-verify` to skip the extra read.
 
 ```bash
 # Open editor with existing page content
@@ -416,15 +427,18 @@ cfl page edit 12345 --parent 67890
 # Move page and rename in one command
 cfl page edit 12345 --parent 67890 --title "New Title"
 
+# Update with a custom version comment
+cfl page edit 12345 --file content.md -m "Fixed typos"
+
 # Edit using legacy storage format (for pages created in legacy editor)
 cfl page edit 12345 --file content.md --legacy
 
-# Pipe raw Confluence storage format (XHTML) directly
-echo "<p>Updated</p>" | cfl page edit 12345 --storage
+# Pipe exact Confluence storage XHTML directly
+echo "<p>Updated</p>" | cfl page edit 12345 --body-format xhtml
 
 # Extract, transform, and re-upload storage-format content
-cfl page view 12345 --raw --content-only | \
-  sed 's/old/new/g' | cfl page edit 12345 --storage
+cfl page view 12345 --body-format xhtml --content-only | \
+  sed 's/old/new/g' | cfl page edit 12345 --body-format xhtml
 ```
 
 | Flag | Short | Default | Description |
@@ -432,10 +446,12 @@ cfl page view 12345 --raw --content-only | \
 | `--title` | `-t` | | New page title (keeps existing if not specified) |
 | `--parent` | `-p` | | Move page to new parent page ID |
 | `--file` | `-f` | | Read content from file |
+| `--message` | `-m` | `Updated via cfl` | Version comment for the update; an empty value sends none |
 | `--editor` | | `false` | Force open in $EDITOR |
-| `--no-markdown` | | `false` | Disable markdown conversion (use raw XHTML) |
-| `--storage` | | `false` | Input is Confluence storage format (XHTML); sends via storage representation API |
-| `--legacy` | | `false` | Use legacy storage format instead of cloud editor (ADF) |
+| `--body-format` | | `markdown` | Input/editor format: `markdown`, exact `adf` JSON, or exact storage `xhtml` |
+| `--legacy` | | `false` | Convert Markdown to storage XHTML instead of ADF; invalid with `adf` or `xhtml` |
+| `--no-verify` | | `false` | Skip reading the page back after writing to confirm what Confluence stored (`adf`/`xhtml` only) |
+| `--allow-lossy` | | `false` | Write in a body format that cannot carry content the page currently has |
 
 **Arguments:**
 - `<page-id>` - The page ID (**required**)
@@ -490,9 +506,43 @@ cfl page delete 12345 --force
 
 ---
 
+### `cfl page export <page-id>`
+
+Export a page as a PDF.
+
+```bash
+cfl page export 12345                        # Filename from the page title
+cfl page export 12345 -O handoff.pdf
+cfl page export 12345 -O handoff.pdf --force
+cfl page export 12345 --timeout 10m          # Allow longer for a large page
+```
+
+| Flag | Short | Default | Description |
+|------|-------|---------|-------------|
+| `--format` | | `pdf` | Export format; `pdf` is the only supported value |
+| `--output-file` | `-O` | (from page title) | Output file path |
+| `--force` | `-f` | `false` | Overwrite existing file without warning |
+| `--timeout` | | `5m` | How long to wait for Confluence to render the export |
+
+**Arguments:**
+- `<page-id>` - The page ID (**required**)
+
+Confluence renders the PDF server-side, so the command starts an export task,
+polls it until it finishes, and then downloads the result. Completion updates
+go to stderr, leaving stdout to carry only the success block, so redirecting
+stdout captures the two-line result and nothing else.
+
+Without `--output-file` the page title names the file. Titles are free text and
+can carry path separators, so the name is reduced to a single file in the
+working directory, falling back to the page ID when a title leaves nothing
+usable.
+
+---
+
 ### `cfl search [query]`
 
 Search for pages, blog posts, attachments, and comments across Confluence.
+Searches are global unless `--space` is provided explicitly; `default_space` is not used.
 
 Uses Confluence Query Language (CQL) under the hood. Convenient flags handle common
 filters, or use `--cql` for advanced queries.
@@ -522,15 +572,17 @@ cfl search --cql "type=page AND space=DEV AND lastModified > now('-7d')"
 
 | Flag | Short | Default | Description |
 |------|-------|---------|-------------|
-| `--cql` | | | Raw CQL query (advanced) |
-| `--space` | `-s` | (from config) | Filter by space key |
+| `--cql` | | | Raw CQL query (cannot be combined with query or builder flags) |
+| `--space` | `-s` | | Filter by space key |
 | `--type` | `-t` | | Content type: `page`, `blogpost`, `attachment`, `comment` |
 | `--title` | | | Filter by title (contains) |
 | `--label` | | | Filter by label |
-| `--limit` | `-l` | `25` | Maximum number of results |
+| `--limit` | `-l` | `25` | Maximum number of results (must be greater than zero) |
 
 **Arguments:**
 - `[query]` - Full-text search terms (optional if using filters)
+
+Raw `--cql` is mutually exclusive with `[query]`, `--space`, `--type`, `--title`, and `--label`.
 
 **CQL Reference:**
 Common CQL operators for `--cql`:
@@ -607,8 +659,10 @@ cfl attachment list --page 12345 --unused
 | Flag | Short | Default | Description |
 |------|-------|---------|-------------|
 | `--page` | `-p` | | Page ID (**required**) |
-| `--limit` | `-l` | `25` | Maximum number of attachments to return |
+| `--limit` | `-l` | `25` | Maximum number of attachments to return (must be greater than zero) |
 | `--unused` | | `false` | Show only attachments not referenced in page content |
+
+With `--unused`, an attachment counts as used only when the page embeds or links it (a storage `ri:attachment` element or an ADF media node); a filename mentioned in text does not count. `--limit` caps the number of unused attachments returned; the command pages through the page's attachments until it has found that many or the list ends.
 
 ---
 

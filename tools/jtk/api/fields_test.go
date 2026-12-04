@@ -543,6 +543,49 @@ func TestFormatFieldValue_TextareaField(t *testing.T) {
 	testutil.Equal(t, adf.Content[0].Type, "paragraph")
 }
 
+// TestFormatFieldValue_TextareaField_RawADFPassthrough verifies that a
+// rich-text --field override (a textarea custom field) accepts raw ADF JSON
+// the same way --description does: preserved as a structured document,
+// including an inlineCard node the markdown converter has no syntax to
+// produce. See #484.
+func TestFormatFieldValue_TextareaField_RawADFPassthrough(t *testing.T) {
+	field := &Field{
+		ID:   "customfield_10046",
+		Name: "QA Notes",
+		Schema: FieldSchema{
+			Type:   "string",
+			Custom: "com.atlassian.jira.plugin.system.customfieldtypes:textarea",
+		},
+	}
+
+	rawADF := `{
+		"type": "doc",
+		"version": 1,
+		"content": [
+			{
+				"type": "paragraph",
+				"content": [
+					{"type": "inlineCard", "attrs": {"url": "https://example.com/doc"}}
+				]
+			}
+		]
+	}`
+
+	got := FormatFieldValue(field, rawADF)
+
+	adf, ok := got.(*ADFDocument)
+	testutil.True(t, ok, fmt.Sprintf("expected *ADFDocument, got %T", got))
+	testutil.NotNil(t, adf)
+	testutil.Equal(t, adf.Type, "doc")
+	testutil.Len(t, adf.Content, 1)
+	para := adf.Content[0]
+	testutil.Equal(t, para.Type, "paragraph")
+	testutil.Len(t, para.Content, 1)
+	card := para.Content[0]
+	testutil.Equal(t, card.Type, "inlineCard")
+	testutil.Equal(t, card.Attrs["url"], "https://example.com/doc")
+}
+
 func TestClient_GetFieldOptionsFromEditMeta(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		testutil.Contains(t, r.URL.Path, "/issue/PROJ-123/editmeta")
@@ -887,6 +930,113 @@ func TestResolveFieldArg(t *testing.T) {
 			} else {
 				testutil.Nil(t, field)
 			}
+		})
+	}
+}
+
+func TestFormatFieldValue_Clearing(t *testing.T) {
+	t.Parallel()
+
+	numberField := &Field{
+		ID:     "customfield_10035",
+		Name:   "Story Points",
+		Schema: FieldSchema{Type: "number"},
+	}
+	optionField := &Field{
+		ID:     "customfield_10005",
+		Name:   "Change type",
+		Schema: FieldSchema{Type: "option"},
+	}
+
+	tests := []struct {
+		name  string
+		field *Field
+		value string
+		want  any
+	}{
+		{name: "number clears on empty", field: numberField, value: "", want: nil},
+		{name: "number clears on none", field: numberField, value: "none", want: nil},
+		{name: "number clears on null", field: numberField, value: "NULL", want: nil},
+		{name: "option clears on empty", field: optionField, value: "", want: nil},
+		{
+			// A select list may legitimately contain an option named "None" —
+			// only the empty value clears option-like fields.
+			name:  "option keeps the literal string None",
+			field: optionField,
+			value: "None",
+			want:  map[string]string{"value": "None"},
+		},
+		{
+			name: "array clears on empty",
+			field: &Field{
+				ID:     "labels",
+				Name:   "Labels",
+				Schema: FieldSchema{Type: "array", Items: "string"},
+			},
+			value: "",
+			want:  nil,
+		},
+		{
+			name: "issuelink clears on empty",
+			field: &Field{
+				ID:     "customfield_10014",
+				Name:   "Epic Link",
+				Schema: FieldSchema{Type: "issuelink"},
+			},
+			value: "",
+			want:  nil,
+		},
+		{
+			name: "priority clears on empty",
+			field: &Field{
+				ID:     "priority",
+				Name:   "Priority",
+				Schema: FieldSchema{Type: "priority"},
+			},
+			value: "",
+			want:  nil,
+		},
+		{
+			// Jira ships a built-in Priority literally named "None" in many
+			// instances — name-addressed types must keep it as a value.
+			name: "priority keeps the literal string None",
+			field: &Field{
+				ID:     "priority",
+				Name:   "Priority",
+				Schema: FieldSchema{Type: "priority"},
+			},
+			value: "None",
+			want:  map[string]string{"name": "None"},
+		},
+		{
+			name: "parent clears on empty",
+			field: &Field{
+				ID:     "parent",
+				Name:   "Parent",
+				Schema: FieldSchema{},
+			},
+			value: "",
+			want:  nil,
+		},
+		{
+			// Free-text keeps the verbatim value — empty string IS the
+			// idiomatic clear for text, not JSON null.
+			name: "default string field keeps empty string",
+			field: &Field{
+				ID:     "summary",
+				Name:   "Summary",
+				Schema: FieldSchema{Type: "string"},
+			},
+			value: "",
+			want:  "",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			got := FormatFieldValue(tt.field, tt.value)
+			testutil.Equal(t, got, tt.want)
 		})
 	}
 }
